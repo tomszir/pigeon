@@ -509,4 +509,31 @@ describe('pairing again with a current friend', () => {
       'still here',
     )
   })
+
+  it('brings back no chat from before an unfriend, when you pair with them later', async () => {
+    const { clock, laptop, mika, phone, phoneApart } = await rookWithMika()
+    const id = mika.messenger.self
+    await laptop.messenger.send(id, 'before the unfriend')
+    await flush(400)
+    await away(phone)
+    // Unfriended on the laptop, then paired with again there, while the phone was away.
+    await laptop.messenger.remove(id, { block: false })
+    await flush(400)
+    await mika.messenger.remove(laptop.messenger.self, { block: false })
+    await flush(400)
+    await laptop.messenger.newInvite()
+    const invite = decodeInvite(laptop.messenger.inviteLink() ?? '')
+    if (!invite.ok) throw new Error('bad invite')
+    const opened = await mika.messenger.open(invite.value, never)
+    if (!opened.ok) throw new Error(opened.error)
+    const confirmed = opened.offer.confirm(never)
+    await flush()
+    expect(await laptop.messenger.approveAsk(only(laptop.messenger.codeAsks()).key)).toBe(true)
+    expect(await confirmed).toBe(true)
+    await flush(400)
+    const back = await phoneApart()
+    await byMail([back, laptop], clock, 4)
+    const chat = back.messenger.friend(id)?.log.entries.map((entry) => entry.text) ?? []
+    expect(chat).not.toContain('before the unfriend')
+  })
 })

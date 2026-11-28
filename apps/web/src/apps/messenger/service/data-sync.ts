@@ -18,6 +18,7 @@ import {
   MAX_HANDLE_LENGTH,
   newIncarnation,
   type PeerId,
+  readOp,
   type SharedOp,
   type SharedView,
   settleOps,
@@ -49,7 +50,7 @@ export interface DataSyncDeps {
    */
   readonly removeFriend: (
     id: PeerId,
-    options: { block: boolean; quiet?: boolean; keepChat?: boolean },
+    options: { block: boolean; quiet?: boolean; keepChatFor?: string },
   ) => Promise<void>
   readonly relayOnly: () => boolean
   readonly setRelayOnly: (relayOnly: boolean) => Promise<void>
@@ -72,6 +73,14 @@ export function createDataSync(deps: DataSyncDeps) {
     return held ? [...ops] : [{ kind: 'tomb', friend: record.id, inc }, ...ops]
   }
 
+  /** Whether a counting tomb ended friendship `inc` later than `stamp`. */
+  function endedAfter(inc: string, stamp: number): boolean {
+    return shared.log().entries.some((entry) => {
+      const op = readOp(entry)
+      return op?.kind === 'tomb' && op.inc === inc && entry.stamp > stamp
+    })
+  }
+
   /** Applies what the log shows to this device's friends, blocks and setting. */
   async function apply(view: SharedView) {
     let changed = false
@@ -81,9 +90,18 @@ export function createDataSync(deps: DataSyncDeps) {
       const live = inc !== undefined && view.friendships.has(inc)
       const blocked = view.blocked.has(record.id) && !live
       if ((inc !== undefined && view.ended.has(inc)) || blocked) {
-        // Paired again on another device: this friendship ends, the chat waits for the new one.
-        const again = !blocked && view.shown.has(record.id)
-        await deps.removeFriend(record.id, { block: false, quiet: true, keepChat: again })
+        // Paired again on another device, which ended this friendship after the new one began:
+        // the chat waits for the new one. An unfriend made before a later pairing keeps nothing.
+        const next = blocked ? undefined : view.shown.get(record.id)
+        const again =
+          next !== undefined && inc !== undefined && endedAfter(inc, next.stamp)
+            ? next.inc
+            : undefined
+        await deps.removeFriend(record.id, {
+          block: false,
+          quiet: true,
+          ...(again === undefined ? {} : { keepChatFor: again }),
+        })
         continue
       }
       if (view.said.has(`pet:${record.id}`)) {

@@ -77,6 +77,7 @@ import {
   type SealCrypto,
   type Sealer,
   type SharedOp,
+  type SharedView,
   type Signer,
   SYNC_MAIL_KIND,
   sealingKeyToKeep,
@@ -749,6 +750,7 @@ export async function createMessenger(deps: MessengerDeps) {
     announce: () => selfSession?.announceSync(),
     onChange: async (view) => {
       await dataSync.apply(view)
+      await dropStaleKept(view)
       // A decision on a request through one of this device's links: carried out, not awaited,
       // as answering may write to the log this change is still in.
       if (view.decisions.size > 0) void carryOutDecisions().catch(() => undefined)
@@ -801,6 +803,31 @@ export async function createMessenger(deps: MessengerDeps) {
     }
     return undefined
   }
+  /** Chats kept for a friendship another device began by pairing again: friend → incarnation. */
+  async function keptChats(): Promise<Readonly<Record<PeerId, string>>> {
+    const kept = await store.get(KEYS.keptChats)
+    return typeof kept === 'object' && kept !== null && !Array.isArray(kept)
+      ? (kept as Record<PeerId, string>)
+      : {}
+  }
+  async function keepChat(id: PeerId, inc: string) {
+    await store.set(KEYS.keptChats, { ...(await keptChats()), [id]: inc })
+  }
+  async function forgetKept(id: PeerId) {
+    const { [id]: _gone, ...rest } = await keptChats()
+    if (_gone !== undefined) await store.set(KEYS.keptChats, rest)
+  }
+  /** A chat that belongs to no friendship this device will hold: gone. */
+  async function forgetChat(id: PeerId) {
+    await store.delete(KEYS.log(id))
+    await forgetKept(id)
+  }
+  /** A kept chat whose friendship ended before its card came, or never shows: gone. */
+  async function dropStaleKept(view: SharedView) {
+    for (const [id, inc] of Object.entries(await keptChats()))
+      if (view.ended.has(inc) && friend(id) === undefined) await forgetChat(id)
+  }
+
   /** Entries a history page is bringing in right now: not news, so nobody is told of them. */
   const paged = new Set<string>()
   /**
@@ -957,9 +984,13 @@ export async function createMessenger(deps: MessengerDeps) {
     if (book.lighthouses.length > 0)
       await heardKeys(record.id, { type: 'keys', device: record.id, lighthouses: book.lighthouses })
     const pairRoomName = await pairRoom(crypto, self, record.id)
-    // A chat kept from an earlier friendship with them (paired again elsewhere) carries on.
-    const kept = await store.get(KEYS.log(record.id))
+    // The chat kept for this very friendship, when it began by pairing again elsewhere.
+    const kept =
+      (await keptChats())[record.id] === record.inc
+        ? await store.get(KEYS.log(record.id))
+        : undefined
     const chat = isChatLog(kept) && kept.id === pairRoomName ? kept : emptyLog(pairRoomName)
+    await forgetKept(record.id)
     await addFriend({ ...record, ...(renew ? { renew: true } : {}) }, chat)
     await saveFriends()
     await dataSync.apply(sharedLog.view())
@@ -1661,7 +1692,9 @@ export async function createMessenger(deps: MessengerDeps) {
         await dataSync.began(record.id, repaired, cleanHandle(record.handle))
       return existing
     }
-    // A friendship that begins here, rather than one read back or brought by a link bundle.
+    // A friendship that begins here, rather than one read back or brought by a link bundle: no
+    // chat from an earlier one with them comes back on a reload.
+    if (log === undefined) await forgetChat(record.id)
     const inc = record.inc ?? (log === undefined ? dataSync.newInc() : undefined)
     const room = await pairRoom(crypto, self, record.id)
     const chat = log ?? emptyLog(room)
@@ -2036,7 +2069,7 @@ export async function createMessenger(deps: MessengerDeps) {
 
   async function removeFriend(
     id: PeerId,
-    options: { block: boolean; quiet?: boolean; keepChat?: boolean },
+    options: { block: boolean; quiet?: boolean; keepChatFor?: string },
   ) {
     const view = friend(id)
     if (closed || view === undefined) return
@@ -2051,7 +2084,9 @@ export async function createMessenger(deps: MessengerDeps) {
       )
     })
     await saveFriends()
-    if (options.keepChat !== true) await store.delete(KEYS.log(id))
+    // Kept only for the friendship a re-pairing elsewhere began, which its card picks up.
+    if (options.keepChatFor === undefined) await forgetChat(id)
+    else await keepChat(id, options.keepChatFor)
     await letters?.forget(id)
     // Ended on another device of yours, which tells them.
     if (options.quiet === true) return void (await devices.forgetFriend(id))

@@ -103,7 +103,7 @@ One person can use Pigeon on several devices.
   - an old copy that would undo a recovery you've seen
   - a device (a stolen first device, say) speaking for itself when your copy says a recovery took it off
 - A friend who keeps a log with epochs sends it back to its owner in their pair room. A recovered device gets its whole log from the first friend it pairs with again.
-- That friend already knows them, so re-pairing keeps the chat and petname, takes the new pair secret and moves to its rooms. It's a new friendship in your shared log (a new incarnation), so an unfriend another of your devices made before hearing of it ends only the old one. A device that ends the old one keeps the chat for the new one's card.
+- That friend already knows them, so re-pairing keeps the chat and petname, takes the new pair secret and moves to its rooms. It's a new friendship in your shared log (a new incarnation), so an unfriend another of your devices made before hearing of it ends only the old one. A device that ends the old one, when it was ended after the new one began (as a re-pairing ends it, never as an unfriend made before a later pairing), keeps the chat for the new one's card alone, and drops it if that friendship ends first.
 
 ### Devices in pair rooms
 
