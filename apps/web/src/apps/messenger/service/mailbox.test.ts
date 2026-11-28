@@ -11,6 +11,8 @@ import {
   type LighthouseAddress,
   type LighthouseClient,
   type LighthouseRequest,
+  mailTag,
+  utcDate,
 } from '@pigeon/core'
 import { fakeCrypto, fakeSealCrypto, fakeSigner } from '@pigeon/core/testing'
 import { createLighthouse, createMemoryStore as createMailStore } from '@pigeon/lighthouse'
@@ -974,5 +976,52 @@ describe('bells (ADR-0068)', () => {
       take,
     )
     expect(take).toHaveBeenCalledOnce()
+  })
+})
+
+describe('the tags a push registration names (ADR-0068)', () => {
+  const friend = (n: number): Source => ({
+    sender: fakeSigner(`friend-${n}`).id,
+    secret: base32Encode(new Uint8Array(32).fill(n)),
+    kinds: ['farewell', 'receipt', 'letter', 'rekey'],
+  })
+
+  it('names every day from yesterday to 14 ahead, invites’ first, never your own', async () => {
+    const { device } = setup()
+    const mika = device('mika-phone', 'mika')
+    const own: Source = {
+      sender: fakeSigner('mika').id,
+      secret,
+      kinds: ['self', 'receipt', 'letter', 'rekey', 'sync'],
+    }
+    const invite: Source = { sender: undefined, secret, tags: 'invite-ask', kinds: ['invite'] }
+    // Receipts and farewells only, from someone you removed: no bell comes under these.
+    const removed: Source = { ...friend(9), kinds: ['receipt', 'farewell'] }
+    const prints = await mika.mailbox.tagsAhead([own, friend(1), removed, invite], NOON)
+    expect(prints).toHaveLength(2 * 16)
+    expect(prints.every((print) => /^[a-z2-7]{12}$/.test(print))).toBe(true)
+    // Invites' first, then the friend's.
+    const inviteOnly = await mika.mailbox.tagsAhead([invite], NOON)
+    const friendOnly = await mika.mailbox.tagsAhead([friend(1)], NOON)
+    expect(prints).toEqual([...inviteOnly, ...friendOnly])
+    // The friend's, by day: yesterday's first, 14 days ahead last.
+    const tag = async (date: string) =>
+      (await mailTag(fakeCrypto, new Uint8Array(32).fill(1), fakeSigner('mika').id, date)).slice(
+        0,
+        12,
+      )
+    expect(friendOnly[0]).toBe(await tag(utcDate(NOON - DAY)))
+    expect(friendOnly.at(-1)).toBe(await tag(utcDate(NOON + 14 * DAY)))
+  })
+
+  it('names 512 at most, the first friends’ whole', async () => {
+    const { device } = setup()
+    const mika = device('mika-phone', 'mika')
+    const prints = await mika.mailbox.tagsAhead(
+      Array.from({ length: 40 }, (_, i) => friend(i + 1)),
+      NOON,
+    )
+    expect(prints).toHaveLength(512)
+    expect(prints.slice(0, 16)).toEqual(await mika.mailbox.tagsAhead([friend(1)], NOON))
   })
 })

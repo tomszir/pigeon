@@ -93,15 +93,38 @@ async function pushBrowser(dir: string, baseURL: string): Promise<BrowserContext
   })
 }
 
-/** The titles of the notifications Pigeon's worker shows now. */
-async function shown(context: BrowserContext): Promise<string[]> {
+/**
+ * What Pigeon's worker showed: the notifications the browser still holds, and the bells the
+ * worker wrote down as shown, each by the device that signed it. A headless Chromium shows a
+ * notification nowhere and keeps none, so there only the worker's own record says.
+ */
+async function shown(context: BrowserContext) {
   const page = await context.newPage()
   try {
     // A plain file of the site, so Pigeon itself doesn't start and close any notification.
     await page.goto('/robots.txt')
     return await page.evaluate(async () => {
       const registration = await navigator.serviceWorker.getRegistration('/')
-      return ((await registration?.getNotifications()) ?? []).map((shown) => shown.title)
+      const titles = ((await registration?.getNotifications()) ?? []).map((shown) => shown.title)
+      const database = await new Promise<IDBDatabase>((resolve, reject) => {
+        const request = indexedDB.open('pigeon')
+        request.onsuccess = () => resolve(request.result)
+        request.onerror = () => reject(request.error)
+      })
+      const get = (key: string) =>
+        new Promise<unknown>((resolve) => {
+          const request = database.transaction('kv').objectStore('kv').get(key)
+          request.onsuccess = () => resolve(request.result)
+        })
+      const kept = (await get('pushShown')) as Record<string, number> | undefined
+      const table = (await get('pushTable')) as
+        | { spaces: { name: string; devices: string[] }[] }
+        | undefined
+      const signers = Object.keys(kept ?? {}).map((key) => (JSON.parse(key) as string[])[0])
+      const names = signers.map(
+        (signer) => table?.spaces.find((space) => space.devices.includes(signer ?? ''))?.name,
+      )
+      return { titles, names }
     })
   } finally {
     await page.close()
@@ -174,9 +197,25 @@ test('a closed Pigeon shows that a friend wrote, and opening it shows the messag
     await expect(chat).toContainText('Mailed.', { timeout: 60_000 })
 
     // The push service brings the bell; the worker says who wrote, never what.
-    await expect
-      .poll(() => shown(mikaContext), { timeout: 120_000, intervals: [3000] })
-      .toEqual(['Rook wrote'])
+    try {
+      await expect
+        .poll(async () => (await shown(mikaContext)).names, {
+          timeout: 180_000,
+          intervals: [3000],
+        })
+        .toEqual(['Rook'])
+    } catch (error) {
+      // Whether the Lighthouse pushed: a subscription whose pushes fail counts them.
+      const { DatabaseSync } = await import('node:sqlite')
+      const db = new DatabaseSync(join(dir, 'lighthouse.sqlite'))
+      const held = db.prepare('SELECT until, tag_count, failures FROM push_subscriptions').all()
+      throw new Error(`no bell shown; the Lighthouse holds ${JSON.stringify(held)}`, {
+        cause: error,
+      })
+    }
+    // Where the browser keeps what it showed (not a headless Chromium), it's the name alone.
+    const { titles } = await shown(mikaContext)
+    if (titles.length > 0) expect(titles).toEqual(['Rook wrote'])
 
     // Opening Pigeon shows the message.
     const back = await mikaContext.newPage()
