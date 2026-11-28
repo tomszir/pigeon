@@ -63,6 +63,14 @@ export interface PushDeps {
   readonly onChange?: ((state: PushState) => void) | undefined
 }
 
+/** The sources a bell can come from now. */
+export interface Ringing {
+  /** A digest of them: when it changes, the registration is renewed. */
+  readonly key: string
+  /** Their tags' prints, yesterday to 14 days ahead (Mailbox.tagsAhead). */
+  readonly prints: readonly string[]
+}
+
 export interface Push {
   state(): PushState
   support(): PushSupport
@@ -73,10 +81,10 @@ export interface Push {
   turnOff(): Promise<void>
   setNames(on: boolean): Promise<void>
   /**
-   * A look read `complete` to the end: registers or renews there if it's time. `tags` gives the
-   * prints to register, asked for only then.
+   * A look read `complete` to the end: registers or renews there if it's time. `ringing` gives
+   * the sources a bell can come from now: a digest, and the prints of their tags.
    */
-  looked(complete: readonly LighthouseAddress[], tags: () => Promise<string[]>): Promise<void>
+  looked(complete: readonly LighthouseAddress[], ringing: () => Promise<Ringing>): Promise<void>
   /** Your Lighthouses are now `list`. */
   retain(list: readonly LighthouseAddress[]): Promise<void>
 }
@@ -110,15 +118,12 @@ export function createPush(deps: PushDeps): Push {
         // Asked by turnOn itself, straight from the tap.
         return
       case 'subscribe': {
+        subscribeTried = deps.now()
         const key = await deps.newKey()
         await store.set(PUSH_KEYS.key, key)
         const made = await device.subscribe(key.publicKey)
-        if (made === undefined) {
-          // No push service answered: off, with nothing left behind.
-          await apply({ type: 'turn-off' })
-          return
-        }
-        await apply({ type: 'subscribed', endpoint: made.endpoint })
+        // No push service answered: still renewing afresh, tried again at a later look.
+        if (made !== undefined) await apply({ type: 'subscribed', endpoint: made.endpoint })
         return
       }
       case 'unsubscribe':
@@ -139,13 +144,47 @@ export function createPush(deps: PushDeps): Push {
     }
   }
 
+  /** When a subscription was last tried for, and each Lighthouse last asked to register. */
+  let subscribeTried = 0
+  const asked = new Map<string, number>()
+
   const dropHash = async (value: string) => {
     const bytes = base32Decode(value)
     return bytes.ok ? base32Encode(await deps.crypto.sha256(bytes.value)) : undefined
   }
 
-  /** Registers the subscription at up to two of `complete` that take it, those it's at first. */
-  async function register(complete: readonly LighthouseAddress[], tags: () => Promise<string[]>) {
+  /**
+   * What the worker did, and what the browser holds, as Pigeon sees them now: junk turned push
+   * off, the browser changed the subscription, or it's gone.
+   */
+  async function reconcile() {
+    if ((await store.get(PUSH_KEYS.junked)) === true) {
+      await store.delete(PUSH_KEYS.junked)
+      await apply({ type: 'junked' })
+    }
+    if (state().phase === 'junked') {
+      await apply({ type: 'opened', granted: device.granted() })
+      return
+    }
+    if (!device.granted()) {
+      await apply({ type: 'turn-off' })
+      return
+    }
+    const lost = (await store.get(PUSH_KEYS.lost)) === true
+    if (lost) await store.delete(PUSH_KEYS.lost)
+    const current = state()
+    if (current.phase !== 'registered' && current.phase !== 'renewing') return
+    if (current.fresh === true) return
+    if (lost || (await device.current())?.endpoint !== current.endpoint)
+      await apply({ type: 'lost' })
+  }
+
+  /**
+   * Registers the subscription at up to two of `complete` that take it, those it's at first. A
+   * Lighthouse is asked at most once an hour for the same endpoint and sources, and a new one only
+   * while fewer than two registrations stand: one being down never spreads the endpoint further.
+   */
+  async function register(complete: readonly LighthouseAddress[], ringing: Ringing) {
     const now = deps.now()
     const current = state()
     if (current.phase !== 'renewing' || current.fresh === true || current.endpoint === undefined)
@@ -160,48 +199,73 @@ export function createPush(deps: PushDeps): Push {
       await apply({ type: 'lost' })
       return
     }
+    if (ringing.prints.length === 0) return
     const done = new Set(complete.map((address) => address.id))
     const at = new Set(current.at.map((entry) => entry.lighthouse))
+    const tried = (address: LighthouseAddress) => `${current.endpoint} ${ringing.key} ${address.id}`
     const usable = deps
       .lighthouses()
-      .filter((address) => done.has(address.id) && (unsupported.get(address.id) ?? 0) <= now)
-    // Those it's at first, then the rest in list order, until two take it.
+      .filter(
+        (address) =>
+          done.has(address.id) &&
+          (unsupported.get(address.id) ?? 0) <= now &&
+          (asked.get(tried(address)) ?? 0) + HOUR <= now,
+      )
     const chosen = [
       ...usable.filter((address) => at.has(address.id)),
       ...usable.filter((address) => !at.has(address.id)),
     ]
     if (chosen.length === 0) return
-    const prints = await tags()
-    if (prints.length === 0) return
     const tokens = await deps.sign(key, current.endpoint, now)
     const registered: Registration[] = []
+    /** Asked this round and timed out: it may hold the registration though it didn't say. */
+    const maybe = new Set<string>()
     for (const address of chosen) {
-      if (registered.length >= PUSH_LIGHTHOUSES) break
+      if (registered.length + maybe.size >= PUSH_LIGHTHOUSES) break
+      // Registrations still standing elsewhere count too, so it's never at more than two.
+      const standing = state().at.filter(
+        (entry) =>
+          entry.until > now &&
+          entry.lighthouse !== address.id &&
+          !maybe.has(entry.lighthouse) &&
+          !registered.some((other) => other.lighthouse === entry.lighthouse),
+      ).length
+      if (!at.has(address.id) && registered.length + maybe.size + standing >= PUSH_LIGHTHOUSES)
+        continue
       const client = deps.client(address)
       if (client === undefined) continue
       // Its own drop value, kept for a renewal, so no other Lighthouse can replace this one.
       const drop =
-        current.at.find((entry) => entry.lighthouse === address.id)?.drop ??
+        state().at.find((entry) => entry.lighthouse === address.id)?.drop ??
         base32Encode(deps.random(32))
       const hash = await dropHash(drop)
       if (hash === undefined) continue
+      // Kept before it's asked: a reply lost on the way still leaves its drop value, and taking it
+      // off the list still starts afresh.
+      await apply({ type: 'sending', lighthouse: address.id, drop })
+      asked.set(tried(address), now)
       const answer = await client.request({
         type: 'push-add',
         endpoint: current.endpoint,
         keys: { p256dh: subscription.p256dh, auth: subscription.auth },
         vapid: { key: base64UrlEncode(key.publicKey), tokens },
-        tags: prints,
+        tags: [...ringing.prints],
         seconds: MAX_PUSH_SECONDS,
         drop: hash,
       })
-      if (!answer.ok) continue
+      if (!answer.ok) {
+        // Not reached, or refused: the next is asked. Timed out: it may have taken it.
+        if (answer.error === 'timeout') maybe.add(address.id)
+        continue
+      }
       if (answer.value.type === 'pushed' && answer.value.until > now)
         registered.push({ lighthouse: address.id, drop, until: answer.value.until })
       else if (answer.value.type === 'error' && answer.value.error === 'malformed')
         unsupported.set(address.id, now + HOUR)
     }
     // Another change may have come while it was asked.
-    if (state().endpoint === current.endpoint) await apply({ type: 'registered', at: registered })
+    if (state().endpoint === current.endpoint)
+      await apply({ type: 'registered', at: registered, sources: ringing.key, now })
   }
 
   return {
@@ -212,52 +276,58 @@ export function createPush(deps: PushDeps): Push {
         const kept = await store.get(PUSH_KEYS.state)
         if (isPushState(kept)) setState(kept)
         const phase = state().phase
-        if (phase === 'off') return
+        // Off, with a subscription left from a turn-off cut short: ended now.
+        if (phase === 'off') {
+          if ((await device.current()) !== undefined) await device.unsubscribe()
+          return
+        }
         // Asked, and closed before the answer: off, to be turned on again.
         if (phase === 'asking' || !deps.allowed()) {
           await apply({ type: 'turn-off' })
           return
         }
-        if ((await store.get(PUSH_KEYS.junked)) === true) {
-          await store.delete(PUSH_KEYS.junked)
-          await apply({ type: 'junked' })
-        }
-        if (state().phase === 'junked') {
-          await apply({ type: 'opened', granted: device.granted() })
-          return
-        }
-        if (!device.granted()) {
-          await apply({ type: 'turn-off' })
-          return
-        }
-        const lost = (await store.get(PUSH_KEYS.lost)) === true
-        if (lost) await store.delete(PUSH_KEYS.lost)
+        await reconcile()
         const current = state()
-        // Closed before its subscription was made: made now.
+        // Closed before its subscription was made: made now, unless just tried.
         if (current.phase === 'renewing' && current.fresh === true) {
-          await perform({ type: 'subscribe' })
+          if (subscribeTried + HOUR <= deps.now()) await perform({ type: 'subscribe' })
           return
         }
-        if (lost || (await device.current())?.endpoint !== current.endpoint)
-          await apply({ type: 'lost' })
         await apply({ type: 'list', lighthouses: deps.lighthouses().map((address) => address.id) })
+        await apply({ type: 'due', now: deps.now() })
       }),
     turnOn() {
       if (state().phase !== 'off' || !deps.allowed()) return Promise.resolve()
       // Asked before anything is awaited: Safari asks only in answer to a tap.
-      const asked = device.ask()
+      const answer = device.ask()
       return serial(async () => {
         await apply({ type: 'turn-on' })
-        await apply({ type: 'answered', granted: await asked })
+        await apply({ type: 'answered', granted: await answer })
+        // The first subscription failed: off, as if never turned on.
+        if (state().phase === 'renewing' && state().fresh === true)
+          await apply({ type: 'turn-off' })
       })
     },
     turnOff: () => serial(() => apply({ type: 'turn-off' })),
     setNames: (on) => serial(() => apply({ type: 'names', on })),
-    looked: (complete, tags) =>
+    looked: (complete, ringing) =>
       serial(async () => {
-        if (!deps.allowed() || state().phase === 'off') return
+        if (state().phase === 'off') return
+        // Relay-only on, or this device taken off your list: off.
+        if (!deps.allowed()) {
+          await apply({ type: 'turn-off' })
+          return
+        }
+        await reconcile()
+        if (state().phase === 'renewing' && state().fresh === true) {
+          // A new subscription that failed before: tried again, once an hour.
+          if (subscribeTried + HOUR <= deps.now()) await perform({ type: 'subscribe' })
+          if (state().fresh === true) return
+        }
+        const sources = await ringing()
+        await apply({ type: 'sources', key: sources.key })
         await apply({ type: 'due', now: deps.now() })
-        await register(complete, tags)
+        await register(complete, sources)
       }),
     retain: (list) =>
       serial(() => apply({ type: 'list', lighthouses: list.map((address) => address.id) })),

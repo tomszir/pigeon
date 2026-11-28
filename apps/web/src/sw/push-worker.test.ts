@@ -158,6 +158,13 @@ describe('the service worker on a push', () => {
     })
   })
 
+  it('counts a push with no payload as junk', async () => {
+    const { deps, shown, unsubscribe } = await setup()
+    for (let i = 0; i < JUNK_LIMIT; i++) await handlePush(deps, undefined)
+    expect(unsubscribe).toHaveBeenCalledOnce()
+    expect(shown.at(-1)?.title).toBe(NOTICE.off)
+  })
+
   it('counts only the last day’s junk', async () => {
     const { deps, letter, unsubscribe, tick } = await setup()
     for (let i = 1; i < JUNK_LIMIT; i++) await handlePush(deps, await letter())

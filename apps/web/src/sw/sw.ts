@@ -52,31 +52,35 @@ async function show(notice: Notice) {
 worker.addEventListener('install', () => void worker.skipWaiting())
 worker.addEventListener('activate', (event) => event.waitUntil(worker.clients.claim()))
 
+// One push at a time: two at once would each read the junk count before the other wrote it.
+let handling: Promise<unknown> = Promise.resolve()
+
 worker.addEventListener('push', (event) => {
   const data = event.data == null ? undefined : new Uint8Array(event.data.arrayBuffer())
-  event.waitUntil(
-    (async () => {
-      try {
-        await handlePush(
-          {
-            store: await store,
-            crypto,
-            seal,
-            now: () => Date.now(),
-            visible: async () =>
-              (await windows()).some((client) => client.visibilityState === 'visible'),
-            show,
-            unsubscribe: async () =>
-              void (await (await worker.registration.pushManager.getSubscription())?.unsubscribe()),
-          },
-          data,
-        )
-      } catch {
-        // Always something, whatever failed.
-        await show({ title: 'Pigeon: new mail', tag: 'pigeon', silent: false })
-      }
-    })(),
-  )
+  const run = async () => {
+    try {
+      await handlePush(
+        {
+          store: await store,
+          crypto,
+          seal,
+          now: () => Date.now(),
+          visible: async () =>
+            (await windows()).some((client) => client.visibilityState === 'visible'),
+          show,
+          unsubscribe: async () =>
+            void (await (await worker.registration.pushManager.getSubscription())?.unsubscribe()),
+        },
+        data,
+      )
+    } catch {
+      // Always something, whatever failed.
+      await show({ title: 'Pigeon: new mail', tag: 'pigeon', silent: false })
+    }
+  }
+  const next = handling.then(run, run)
+  handling = next.catch(() => undefined)
+  event.waitUntil(next)
 })
 
 // Opening a notification opens Pigeon, which looks for mail as it starts or comes back.

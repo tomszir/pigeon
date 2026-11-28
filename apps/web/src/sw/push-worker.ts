@@ -95,18 +95,25 @@ export async function handlePush(
     deps.visible(),
   ])
   // Nothing to check it against: push is turning off, or the page hasn't written the table yet.
-  if (!isPushTable(table) || !isStoredSealingKey(sealing) || data === undefined) {
+  if (!isPushTable(table) || !isStoredSealingKey(sealing)) {
     await deps.show({ title: NOTICE.plain, tag: 'pigeon', silent })
     return undefined
   }
   const shown = recordOf(await store.get(WORKER_KEYS.shown))
-  const verdict = await checkBell(deps.crypto, deps.seal, sealerFor(sealing), data, {
-    to: table.to,
-    now,
-    spaces: new Map(table.spaces.map((space) => [space.id, space])),
-    names: table.names,
-    shown: (key) => Object.hasOwn(shown, key),
-  })
+  // A push with no payload is no bell: junk, as any that doesn't open.
+  const verdict = await checkBell(
+    deps.crypto,
+    deps.seal,
+    sealerFor(sealing),
+    data ?? new Uint8Array(),
+    {
+      to: table.to,
+      now,
+      spaces: new Map(table.spaces.map((space) => [space.id, space])),
+      names: table.names,
+      shown: (key) => Object.hasOwn(shown, key),
+    },
+  )
   if (verdict.show !== 'junk') {
     await deps.show(noticeOf(verdict, silent))
     const kept = Object.entries({ ...shown, [verdict.key]: now })

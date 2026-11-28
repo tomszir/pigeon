@@ -34,6 +34,7 @@ import {
   sealBell,
   sealMail,
   utcDate,
+  utf8Encode,
 } from '@pigeon/core'
 import type { Store } from '../../../platform/storage/storage.ts'
 import { type Looked, readLighthouse } from './look.ts'
@@ -203,6 +204,11 @@ export interface Mailbox {
    * in the order given, as waits keep them, MAX_PUSH_TAGS at most.
    */
   tagsAhead(sources: readonly Source[], at: number): Promise<string[]>
+  /**
+   * A digest of the sources `tagsAhead` names, whatever the day: their senders, tag schemes and
+   * secrets. When it changes (a friend, a secret replaced, an invite link), push renews.
+   */
+  ringingKey(sources: readonly Source[]): Promise<string>
 }
 
 const isMalformed = (reply: LighthouseReply) =>
@@ -251,6 +257,14 @@ export function createMailbox(deps: MailboxDeps): Mailbox {
   }
 
   const outbox = createOutbox(store, KEYS.outbox, deps.stopped)
+
+  /** The sources a bell can come under: letters and invites from anyone but yourself. */
+  const ringingSources = (sources: readonly Source[]) =>
+    sources.filter(
+      (source) =>
+        source.sender !== deps.self &&
+        source.kinds.some((kind) => kind === 'letter' || kind === 'invite'),
+    )
 
   /** Seals and puts one letter to `to`'s waiting devices; says which Lighthouses stored it. */
   async function put(
@@ -690,12 +704,14 @@ export function createMailbox(deps: MailboxDeps): Mailbox {
         return completed
       }),
 
+    async ringingKey(sources) {
+      const lines = ringingSources(sources)
+        .map((source) => `${source.sender ?? '*'} ${source.tags ?? 'mail'} ${source.secret}`)
+        .sort()
+      return base32Encode(await crypto.sha256(utf8Encode(lines.join('\n'))))
+    },
     async tagsAhead(sources, at) {
-      const ringing = sources.filter(
-        (source) =>
-          source.sender !== deps.self &&
-          source.kinds.some((kind) => kind === 'letter' || kind === 'invite'),
-      )
+      const ringing = ringingSources(sources)
       const ordered = [
         ...ringing.filter((source) => source.sender === undefined),
         ...ringing.filter((source) => source.sender !== undefined),

@@ -466,7 +466,8 @@ export async function createMessenger(deps: MessengerDeps) {
           random: deps.random,
           client: (address) => lighthouseClient(address),
           lighthouses: () => lighthouses(),
-          allowed: () => !settings().relayOnly,
+          // Relay-only off, and this device still on your list.
+          allowed: () => !settings().relayOnly && devices.status() === 'active',
           newKey: deps.push.newKey,
           sign: deps.push.sign,
           onChange: () => void writePushTable().catch(() => undefined),
@@ -692,9 +693,12 @@ export async function createMessenger(deps: MessengerDeps) {
     // Registered or renewed where this look read to the end, and the worker's table rewritten.
     if (push !== undefined) {
       const complete = readToEnd
+      void writePushTable().catch(() => undefined)
       void push
-        .looked(complete, () => mailbox.tagsAhead(all, clock.now()))
-        .then(writePushTable)
+        .looked(complete, async () => ({
+          key: await mailbox.ringingKey(all),
+          prints: await mailbox.tagsAhead(all, clock.now()),
+        }))
         .catch(() => undefined)
     }
     // Old secrets with no replacement under way yet, now that any proposal waiting for this
@@ -810,6 +814,8 @@ export async function createMessenger(deps: MessengerDeps) {
     setState,
     initialBlocked: storedBlocked.readable,
     initialFarewells: storedFarewells.readable,
+    // A friend added, renamed, blocked or removed: the worker names only who's on the list.
+    onSaved: () => void writePushTable().catch(() => undefined),
   })
   const farewellSessions = new Map<PeerId, PairSession>()
   /**

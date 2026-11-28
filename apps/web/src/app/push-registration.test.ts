@@ -50,6 +50,11 @@ const verify = async (key: Uint8Array, data: Uint8Array, signature: Uint8Array) 
 
 function setup(options: { granted?: boolean; allowed?: boolean; malformed?: string[] } = {}) {
   let now = NOON
+  /** Lighthouses that don't answer, and those that register but whose reply is lost. */
+  const down = new Set<string>()
+  const replyLost = new Set<string>()
+  let subscribeFails = false
+  let sources = 'sources-1'
   let granted = options.granted ?? true
   let allowed = options.allowed ?? true
   let n = 0
@@ -59,6 +64,7 @@ function setup(options: { granted?: boolean; allowed?: boolean; malformed?: stri
     granted: () => granted,
     ask: vi.fn(async () => granted),
     subscribe: vi.fn(async () => {
+      if (subscribeFails) return undefined
       n += 1
       subscription = {
         endpoint: `https://jmt17.google.com/fcm/send/sub-${n}`,
@@ -74,11 +80,14 @@ function setup(options: { granted?: boolean; allowed?: boolean; malformed?: stri
     closeNotifications: vi.fn(async () => undefined),
   } satisfies PushDevice
   const requests: { lighthouse: string; request: LighthouseRequest }[] = []
+  /** The drop hash each Lighthouse holds for an endpoint, as one replaces only with the same. */
+  const drops = new Map<string, string>()
   const problems: string[] = []
   const client = (lighthouse: LighthouseAddress): LighthouseClient =>
     ({
       request: async (request: LighthouseRequest) => {
         requests.push({ lighthouse: lighthouse.name, request })
+        if (down.has(lighthouse.name)) return { ok: false as const, error: 'unreachable' as const }
         const reply = (value: LighthouseReply) => ({ ok: true as const, value })
         if (options.malformed?.includes(lighthouse.name))
           return reply({ type: 'error', error: 'malformed' })
@@ -100,6 +109,11 @@ function setup(options: { granted?: boolean; allowed?: boolean; malformed?: stri
           problems.push(`${lighthouse.name}: ${parsed.ok ? 'tokens' : 'shape'}`)
           return reply({ type: 'error', error: 'malformed' })
         }
+        const held = drops.get(`${lighthouse.name} ${request.endpoint}`)
+        if (held !== undefined && held !== request.drop)
+          return reply({ type: 'error', error: 'taken' })
+        drops.set(`${lighthouse.name} ${request.endpoint}`, request.drop)
+        if (replyLost.has(lighthouse.name)) return { ok: false as const, error: 'timeout' as const }
         return reply({ type: 'pushed', until: now + request.seconds * 1000 })
       },
     }) as unknown as LighthouseClient
@@ -123,7 +137,7 @@ function setup(options: { granted?: boolean; allowed?: boolean; malformed?: stri
     sign: (key, endpoint, at) => signTokens(key, endpoint, 'https://pigeon.tomszir.com', at),
   })
   const adds = () => requests.filter((entry) => entry.request.type === 'push-add')
-  const drops = () => requests.filter((entry) => entry.request.type === 'push-drop')
+  const dropsSent = () => requests.filter((entry) => entry.request.type === 'push-drop')
   return {
     push,
     device,
@@ -131,9 +145,13 @@ function setup(options: { granted?: boolean; allowed?: boolean; malformed?: stri
     requests,
     problems,
     adds,
-    drops,
+    drops: dropsSent,
     keys,
-    look: (complete = list) => push.looked(complete, async () => TAGS),
+    down,
+    replyLost,
+    failSubscribe: (on: boolean) => (subscribeFails = on),
+    setSources: (key: string) => (sources = key),
+    look: (complete = list) => push.looked(complete, async () => ({ key: sources, prints: TAGS })),
     tick: (ms: number) => (now += ms),
     setList: (next: LighthouseAddress[]) => (list = next),
     setGranted: (on: boolean) => (granted = on),
@@ -141,6 +159,13 @@ function setup(options: { granted?: boolean; allowed?: boolean; malformed?: stri
     lose: () => (subscription = undefined),
   }
 }
+
+/** Where it's registered now: the Lighthouses whose registration was answered and stands. */
+const live = (push: ReturnType<typeof setup>['push']) =>
+  push
+    .state()
+    .at.filter((entry) => entry.until > 0)
+    .map((entry) => entry.lighthouse)
 
 const sha = async (value: string) => {
   const bytes = base32Decode(value)
@@ -246,10 +271,7 @@ describe('push registration', () => {
     const { push, adds, look, tick } = setup({ malformed: ['one'] })
     await push.turnOn()
     await look()
-    expect(push.state().at.map((entry) => entry.lighthouse)).toEqual([
-      address('two').id,
-      address('three').id,
-    ])
+    expect(live(push)).toEqual([address('two').id, address('three').id])
     await push.turnOff()
     await push.turnOn()
     await look()
@@ -328,5 +350,161 @@ describe('push registration', () => {
     await push.start()
     expect(push.state().phase).toBe('off')
     expect(device.unsubscribe).toHaveBeenCalled()
+  })
+
+  it('keeps to two Lighthouses while one is down, and doesn’t renew at every look', async () => {
+    const { push, adds, look, tick, down } = setup()
+    await push.turnOn()
+    await look()
+    tick(7 * DAY + 1)
+    down.add('two')
+    await look()
+    // One renewed; two's registration still stands, so three isn't asked.
+    expect(adds().map((entry) => entry.lighthouse)).toEqual(['one', 'two', 'one', 'two'])
+    expect(push.state().phase).toBe('registered')
+    const asked = adds().length
+    for (let i = 0; i < 12; i++) {
+      tick(10 * 60 * 1000)
+      await look()
+    }
+    expect(adds()).toHaveLength(asked)
+    // Once two's registration has run out it's forgotten, and the next renewal asks three.
+    tick(7 * DAY)
+    await look()
+    expect(live(push)).toEqual([address('one').id, address('three').id])
+  })
+
+  it('asks a Lighthouse at most once an hour while none takes it', async () => {
+    const { push, adds, look, tick, down } = setup()
+    down.add('one')
+    down.add('two')
+    down.add('three')
+    await push.turnOn()
+    for (let i = 0; i < 6; i++) {
+      await look()
+      tick(10 * 60 * 1000)
+    }
+    expect(adds()).toHaveLength(3)
+    tick(60 * 60 * 1000)
+    await look()
+    expect(adds()).toHaveLength(6)
+  })
+
+  it('renews at the next look when a friend, secret or invite link changes what rings', async () => {
+    const { push, adds, look, setSources } = setup()
+    await push.turnOn()
+    await look()
+    await look()
+    expect(adds()).toHaveLength(2)
+    setSources('sources-2')
+    await look()
+    expect(adds()).toHaveLength(4)
+    expect(push.state()).toMatchObject({ phase: 'registered', sources: 'sources-2' })
+  })
+
+  it('keeps a Lighthouse’s drop value when its reply is lost, so asking again works', async () => {
+    const { push, adds, look, tick, replyLost, problems } = setup()
+    replyLost.add('one')
+    await push.turnOn()
+    await look()
+    expect(push.state().at.find((entry) => entry.lighthouse === address('one').id)?.until).toBe(0)
+    expect(live(push)).toEqual([address('two').id])
+    // At the renewal it's asked again with the drop value it holds, which it takes.
+    replyLost.delete('one')
+    tick(7 * DAY + 1)
+    await look()
+    const atOne = adds().filter((entry) => entry.lighthouse === 'one')
+    expect(atOne).toHaveLength(2)
+    const dropOf = (entry: (typeof atOne)[number] | undefined) =>
+      (entry?.request as { drop?: string } | undefined)?.drop
+    expect(dropOf(atOne[1])).toBe(dropOf(atOne[0]))
+    expect(problems).toEqual([])
+    expect(live(push)).toEqual([address('one').id, address('two').id])
+  })
+
+  it('starts afresh when a Lighthouse that was sent the endpoint, answered or not, leaves', async () => {
+    const { push, device, look, setList, down } = setup()
+    down.add('one')
+    await push.turnOn()
+    await look()
+    expect(push.state().at.map((entry) => entry.lighthouse)).toContain(address('one').id)
+    setList([address('two'), address('three')])
+    await push.retain([address('two'), address('three')])
+    expect(device.subscribe).toHaveBeenCalledTimes(2)
+  })
+
+  it('unsubscribes before dropping, and ends a subscription a cut-short turn-off left', async () => {
+    const { push, device, look, requests, store } = setup()
+    await push.turnOn()
+    await look()
+    const before = requests.length
+    let unsubscribedFirst = false
+    device.unsubscribe.mockImplementationOnce(async () => {
+      unsubscribedFirst = requests.length === before
+    })
+    await push.turnOff()
+    expect(unsubscribedFirst).toBe(true)
+    // Saved off, closed before the browser unsubscribed: the next start ends it.
+    const again = setup()
+    await again.device.subscribe()
+    await again.store.set('push', await store.get('push'))
+    await again.push.start()
+    expect(again.device.unsubscribe).toHaveBeenCalled()
+  })
+
+  it('turns off at a look once this device is off your list, or relay-only is on', async () => {
+    const { push, look, setAllowed, device } = setup()
+    await push.turnOn()
+    await look()
+    setAllowed(false)
+    await look()
+    expect(push.state().phase).toBe('off')
+    expect(device.unsubscribe).toHaveBeenCalled()
+  })
+
+  it('acts at a look on junk the worker turned push off for while Pigeon was open', async () => {
+    const { push, device, store, look } = setup()
+    await push.turnOn()
+    await look()
+    await device.unsubscribe()
+    await store.set(PUSH_KEYS.junked, true)
+    await look()
+    expect(device.subscribe).toHaveBeenCalledTimes(2)
+    await look()
+    expect(push.state().phase).toBe('registered')
+  })
+
+  it('keeps trying, once an hour, a new subscription that failed, and stays on', async () => {
+    const { push, device, look, tick, failSubscribe, lose } = setup()
+    await push.turnOn()
+    await look()
+    lose()
+    failSubscribe(true)
+    await push.start()
+    expect(push.state()).toMatchObject({ phase: 'renewing', fresh: true })
+    await look()
+    expect(device.subscribe).toHaveBeenCalledTimes(2)
+    failSubscribe(false)
+    tick(60 * 60 * 1000 + 1)
+    await look()
+    expect(device.subscribe).toHaveBeenCalledTimes(3)
+    await look()
+    expect(push.state().phase).toBe('registered')
+  })
+
+  it('goes off when the very first subscription fails', async () => {
+    const { push, failSubscribe } = setup()
+    failSubscribe(true)
+    await push.turnOn()
+    expect(push.state().phase).toBe('off')
+  })
+
+  it('starts afresh after its registrations ran out while closed', async () => {
+    const { push, device, look, tick } = setup()
+    await push.turnOn()
+    await look()
+    tick(15 * DAY)
+    await push.start()
+    expect(device.subscribe).toHaveBeenCalledTimes(2)
   })
 })

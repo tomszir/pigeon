@@ -18,12 +18,16 @@ const reg = (lighthouse: string, until = NOW + 14 * DAY): Registration => ({
   drop: `drop-${lighthouse}`,
   until,
 })
+const SOURCES = 'sources-1'
 const registered = (at: readonly Registration[] = [reg('one'), reg('two')]): PushState => ({
   phase: 'registered',
   endpoint: ENDPOINT,
   at,
   names: true,
+  sources: SOURCES,
 })
+const took = (at: readonly Registration[]) =>
+  ({ type: 'registered', at, sources: SOURCES, now: NOW }) as const
 const renewing = (fresh: boolean, at: readonly Registration[] = []): PushState => ({
   phase: 'renewing',
   ...(fresh ? {} : { endpoint: ENDPOINT }),
@@ -53,33 +57,72 @@ describe('the push registration', () => {
     })
   })
 
-  it('registers at the next look once subscribed', () => {
+  it('registers at the next look once subscribed, keeping each Lighthouse before it’s asked', () => {
     const subscribed = stepPush(renewing(true), { type: 'subscribed', endpoint: ENDPOINT })
     expect(subscribed).toEqual({ state: renewing(false), actions: [] })
-    expect(stepPush(subscribed.state, { type: 'registered', at: [reg('one')] })).toEqual({
+    // Kept with its drop value from the moment it's sent the endpoint, answered or not.
+    const sent = stepPush(subscribed.state, {
+      type: 'sending',
+      lighthouse: 'one',
+      drop: 'drop-one',
+    })
+    expect(sent.state).toEqual(renewing(false, [reg('one', 0)]))
+    expect(
+      stepPush(sent.state, { type: 'sending', lighthouse: 'one', drop: 'other' }).state,
+    ).toEqual(sent.state)
+    expect(stepPush(sent.state, took([reg('one')]))).toEqual({
       state: registered([reg('one')]),
       actions: [],
     })
-    // Nowhere took it: it stays renewing, for the next look.
-    expect(stepPush(subscribed.state, { type: 'registered', at: [] }).state).toEqual(
-      renewing(false),
-    )
+    // Nowhere took it: it stays renewing, for the next look, still knowing who was sent it.
+    expect(stepPush(sent.state, took([])).state).toEqual(renewing(false, [reg('one', 0)]))
   })
 
-  it('renews when under half its 14 days remain, keeping its endpoint and drop values', () => {
-    const soon = registered([reg('one', NOW + RENEW_WHEN_LEFT_MS - 1), reg('two')])
+  it('renews when under half the latest registration’s 14 days remain', () => {
+    const soon = registered([reg('one', NOW + RENEW_WHEN_LEFT_MS - 1), reg('two', NOW + DAY)])
     expect(stepPush(soon, { type: 'due', now: NOW })).toEqual({
-      state: { ...renewing(false, soon.at) },
+      state: { ...soon, phase: 'renewing', fresh: false },
       actions: [],
     })
-    const later = registered([reg('one', NOW + RENEW_WHEN_LEFT_MS), reg('two')])
+    // One Lighthouse renewed lately is enough: another being down doesn't make every look renew.
+    const later = registered([reg('one', NOW + RENEW_WHEN_LEFT_MS), reg('two', NOW + DAY)])
     expect(stepPush(later, { type: 'due', now: NOW })).toEqual({ state: later, actions: [] })
     // A renewal that took replaces what it renewed, and keeps the rest.
-    const renewed = stepPush(renewing(false, soon.at), { type: 'registered', at: [reg('one')] })
-    expect(renewed.state).toEqual(registered([reg('one'), reg('two')]))
+    const renewed = stepPush({ ...soon, phase: 'renewing', fresh: false }, took([reg('one')]))
+    expect(renewed.state).toEqual(registered([reg('one'), reg('two', NOW + DAY)]))
   })
 
-  it('makes a new subscription and key when a Lighthouse it’s at leaves the list', () => {
+  it('forgets a registration that ran out, and starts afresh once all have', () => {
+    const one = registered([reg('one'), reg('two', NOW - 1)])
+    expect(stepPush(one, { type: 'due', now: NOW }).state).toEqual(registered([reg('one')]))
+    // Closed past every end, as after 14 days: a new key and subscription.
+    expect(stepPush(registered([reg('one', NOW - 1)]), { type: 'due', now: NOW })).toEqual({
+      state: renewing(true),
+      actions: [{ type: 'subscribe' }],
+    })
+    // One sent and never answered isn't forgotten: it may hold the endpoint.
+    const waiting = renewing(false, [reg('one', 0)])
+    expect(stepPush(waiting, { type: 'due', now: NOW })).toEqual({ state: waiting, actions: [] })
+  })
+
+  it('renews when the sources whose tags it registered change', () => {
+    expect(stepPush(registered(), { type: 'sources', key: SOURCES })).toEqual({
+      state: registered(),
+      actions: [],
+    })
+    expect(stepPush(registered(), { type: 'sources', key: 'sources-2' })).toEqual({
+      state: { ...registered(), phase: 'renewing', fresh: false },
+      actions: [],
+    })
+    // The renewal names the new ones.
+    const renewing2 = { ...registered(), phase: 'renewing' as const, fresh: false }
+    expect(
+      stepPush(renewing2, { type: 'registered', at: [reg('one')], sources: 'sources-2', now: NOW })
+        .state.sources,
+    ).toBe('sources-2')
+  })
+
+  it('makes a new subscription and key when a Lighthouse it’s at, or was sent to, leaves the list', () => {
     const at = [reg('one'), reg('two')]
     expect(stepPush(registered(at), { type: 'list', lighthouses: ['one', 'three'] })).toEqual({
       state: renewing(true),
@@ -88,10 +131,13 @@ describe('the push registration', () => {
     // Both still listed: nothing changes.
     const kept = stepPush(registered(at), { type: 'list', lighthouses: ['two', 'one'] })
     expect(kept).toEqual({ state: registered(at), actions: [] })
-    // While renewing too.
+    // While renewing too, and for one that was sent the endpoint and never answered.
     expect(stepPush(renewing(false, at), { type: 'list', lighthouses: ['two'] }).state).toEqual(
       renewing(true),
     )
+    expect(
+      stepPush(renewing(false, [reg('three', 0)]), { type: 'list', lighthouses: ['one'] }).state,
+    ).toEqual(renewing(true))
   })
 
   it('makes a new subscription when the browser lost the old one', () => {
@@ -118,10 +164,10 @@ describe('the push registration', () => {
     expect(stepPush(registered(), { type: 'opened', granted: true }).state).toEqual(registered())
   })
 
-  it('turns off from anywhere, dropping where it was and unsubscribing', () => {
+  it('turns off from anywhere, unsubscribing first, then dropping where it was', () => {
     expect(stepPush(registered(), { type: 'turn-off' })).toEqual({
       state: initialPush,
-      actions: [{ type: 'drop', at: [reg('one'), reg('two')] }, { type: 'unsubscribe' }],
+      actions: [{ type: 'unsubscribe' }, { type: 'drop', at: [reg('one'), reg('two')] }],
     })
     for (const from of [
       { phase: 'asking', at: [], names: true } as PushState,
@@ -152,14 +198,19 @@ describe('the push registration', () => {
     const cases: [PushState, Parameters<typeof stepPush>[1]][] = [
       [initialPush, { type: 'answered', granted: true }],
       [initialPush, { type: 'subscribed', endpoint: ENDPOINT }],
-      [initialPush, { type: 'registered', at: [reg('one')] }],
+      [initialPush, took([reg('one')])],
+      [initialPush, { type: 'sending', lighthouse: 'one', drop: 'x' }],
+      [initialPush, { type: 'sources', key: 'other' }],
+      [initialPush, { type: 'due', now: NOW }],
       [initialPush, { type: 'junked' }],
       [initialPush, { type: 'lost' }],
       [initialPush, { type: 'list', lighthouses: [] }],
       [registered(), { type: 'turn-on' }],
       [registered(), { type: 'answered', granted: true }],
       [registered(), { type: 'subscribed', endpoint: 'https://other.google.com/x' }],
-      [renewing(true), { type: 'registered', at: [reg('one')] }],
+      [renewing(true), took([reg('one')])],
+      [renewing(true), { type: 'sending', lighthouse: 'one', drop: 'x' }],
+      [renewing(false), { type: 'sources', key: 'other' }],
     ]
     for (const [state, event] of cases)
       expect(stepPush(state, event)).toEqual({ state, actions: [] })
@@ -173,6 +224,7 @@ describe('the push registration', () => {
     expect(isPushState({ ...registered(), at: [{ lighthouse: 'one' }] })).toBe(false)
     expect(isPushState({ ...registered(), endpoint: 7 })).toBe(false)
     expect(isPushState({ ...registered(), names: 'yes' })).toBe(false)
+    expect(isPushState({ ...registered(), sources: 7 })).toBe(false)
     expect(isPushState(undefined)).toBe(false)
   })
 })
