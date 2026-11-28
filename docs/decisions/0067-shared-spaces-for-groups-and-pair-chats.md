@@ -2,7 +2,7 @@
 
 A space is a secret, a room, a member list, a chat log and an ephemeral channel. A group's member list is a chain only the owner's list writer signs, for adds, plus a set of tombs from the owner or the member, for removals and leaves, so it never needs ordering. Member devices pass each other every member's device log and keys in a new `mail:space` letter. One-time key batches go in a new `mail:keys` letter under pair or space tags. Pair chats run on the same space code. 0.9.0 changes nothing on their wire, and 0.10.0 adds only `mail:keys`.
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-11-28
 
 ## Context
@@ -240,7 +240,7 @@ This settles the open item in 0066. It is built with 0.10.0. The kind is reserve
 ### Farewell versus a friend back by card (#295)
 
 - **Spaces don't fix #295, and groups can't hit it.** A group's leave is a tomb inside the space, carried by every card, so no card brings a left group back.
-- **For pair chats, this record recommends the same rule in 0062's shared log.** A device holding a farewell for an incarnation the log hasn't tombed writes the `tomb`. Tombs are final, so the farewell wins over a card for the same friendship. A new pairing is still a new incarnation.
+- **For pair chats, the same rule holds in 0062's shared log: the farewell wins.** A device holding a farewell for an incarnation the log hasn't tombed writes the `tomb`. Tombs are final, so the farewell wins over a card for the same friendship. A new pairing is still a new incarnation.
 - #295 stays its own fix and test.
 
 ### After the review
@@ -321,7 +321,7 @@ As 0066's Recipients and Events: active on the member's newest log once its sign
 - **An old secret shows presence and mail timing** until the writer replaces it, as an old pair secret does before its replacement.
 - **The owner can't hand the group on.** Leaving means closing it.
 - **No group invite links.** Members are the owner's friends. A link for someone who isn't a friend yet needs its own design.
-- **#295** keeps its own fix. This record recommends that the farewell wins.
+- **#295** is decided: the farewell wins. It keeps its own fix and test.
 
 Ruled out:
 
