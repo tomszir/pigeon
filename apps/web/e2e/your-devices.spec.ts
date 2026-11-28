@@ -162,4 +162,23 @@ test('a friend added after linking shows on the other device, by mail', async ({
   await draft.fill('hello from the phone')
   await draft.press('Enter')
   await expect(mikaChat).toContainText('hello from the phone')
+
+  // The phone closes. Mika answers while the laptop has the chat open, so it's read there; the
+  // phone gets the answer by mail when it opens again, read as it was on the laptop.
+  const phoneContext = phone.context()
+  await phone.close()
+  await messengerOf(laptop).getByRole('button', { name: /Mika/ }).dblclick()
+  const mikaDraft = mikaChat.getByRole('textbox', { name: 'Message to Rook' })
+  await mikaDraft.fill('answered while your phone slept')
+  await mikaDraft.press('Enter')
+  const laptopChat = laptop.getByRole('dialog', { name: 'Mika - Conversation' })
+  await expect(laptopChat).toContainText('answered while your phone slept')
+  // A chat change waits a minute before it's mailed, then a put to each Lighthouse.
+  await laptop.waitForTimeout(80_000)
+  const phoneBack = await phoneContext.newPage()
+  await phoneBack.goto('/')
+  const phoneBackMessenger = await openMessenger(phoneBack)
+  const mikaBack = phoneBackMessenger.getByRole('button', { name: /Mika/ })
+  await expect(mikaBack).toContainText('answered while your phone slept')
+  await expect(mikaBack).not.toContainText('unread')
 })

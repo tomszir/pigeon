@@ -13,6 +13,7 @@ import {
   type Crypto,
   canonicalBytes,
   cleanHandle,
+  compareMarks,
   type DeviceLog,
   deviceState,
   emptyLog,
@@ -44,9 +45,11 @@ import {
   type LinkRequest,
   type LiveCode,
   type LogEntry,
+  laterMark,
   MAX_HANDLE_LENGTH,
   MAX_PERSONAL_MESSAGE_LENGTH,
   MAX_WRONG_TRIES,
+  markOf,
   type NewFriend,
   newCode,
   type OpenStep,
@@ -62,6 +65,7 @@ import {
   pairRoom,
   pairRoomOn,
   pairRoomsAt,
+  type ReadMark,
   type Rekey,
   type Result,
   type RoomName,
@@ -78,6 +82,7 @@ import {
   startPairSession,
   syncCounts,
   type Transport,
+  unreadAfter,
   untilPairDaysChange,
   utcDay,
   verifyDeviceLog,
@@ -89,6 +94,7 @@ import { createStore, produce } from 'solid-js/store'
 import type { Clock } from '../../../platform/clock/clock.ts'
 import type { Store } from '../../../platform/storage/storage.ts'
 import type { Wake } from '../../../platform/wake/wake.ts'
+import type { ChatState, Page } from './chat-sync.ts'
 import { createDataSync } from './data-sync.ts'
 import { DEVICE_KEYS, loadDevices } from './devices.ts'
 import {
@@ -140,7 +146,7 @@ import {
   winner,
 } from './rekeys.ts'
 import { type LighthousesChange, readSelfNews, selfNewsBody } from './self-mail.ts'
-import { loadSharedLog } from './shared-log.ts'
+import { loadSharedLog, SYNC_WAIT_MS } from './shared-log.ts'
 import {
   bundleFriends,
   type FarewellRecord,
@@ -452,13 +458,8 @@ export async function createMessenger(deps: MessengerDeps) {
     if (letter.kind === 'rekey') return takeRekey(letter)
     if (letter.kind === 'letter') {
       if (letters === undefined) return true
-      // A copy of a letter another of your devices sent: into the chat with that friend.
-      if (letter.sender === self) {
-        if (source.sender !== self || !devices.isOwnOther(letter.from)) return false
-        const to = (letter.body as { friend?: unknown })?.friend
-        if (typeof to !== 'string' || friend(to) === undefined) return true
-        return letters.take(to, letter, through, true)
-      }
+      // Your own devices pass chats in `mail:sync` pages, never as letters.
+      if (letter.sender === self) return true
       // Only from a device on their list, and only into a chat with them.
       if (friend(letter.sender) === undefined) return true
       if (devices.classify(letter.sender, letter.from) !== 'friend') return false
@@ -773,7 +774,68 @@ export async function createMessenger(deps: MessengerDeps) {
         return takeCards(cards.map((card) => ({ from, heard, card })))
       },
     },
+    chats: {
+      held: () =>
+        friendList().flatMap((view) =>
+          heldInc(view) === undefined
+            ? []
+            : [{ inc: view.inc as string, log: view.log, read: view.read }],
+        ),
+      take: (states, pages) => takeChats(states, pages),
+    },
   })
+  /**
+   * Where a chat is read to once you've looked: their newest message. Never yours, which can sort
+   * after a message of theirs written at the same moment that hasn't arrived yet.
+   */
+  function theirNewest(log: ChatLog): ReadMark | undefined {
+    for (let i = log.entries.length - 1; i >= 0; i--) {
+      const entry = log.entries[i]
+      if (entry !== undefined && !devices.isMine(entry.author)) return markOf(entry)
+    }
+    return undefined
+  }
+  /** Entries a history page is bringing in right now: not news, so nobody is told of them. */
+  const paged = new Set<string>()
+  /**
+   * Another of your devices' chats: a later read mark is taken, so what was read there is read
+   * here, then its pages go into the chats of the friendships they name, if this device holds
+   * them and they haven't ended.
+   */
+  async function takeChats(states: ReadonlyMap<string, ChatState>, pages: readonly Page[]) {
+    const byInc = new Map(
+      friendList().flatMap((view) =>
+        view.inc === undefined ? [] : [[view.inc, view.id] as const],
+      ),
+    )
+    let marked = false
+    for (const [inc, said] of states) {
+      const id = byInc.get(inc)
+      const view = id === undefined ? undefined : state.friends[id]
+      if (id === undefined || view === undefined || said.read === undefined) continue
+      const read = laterMark(view.read, said.read)
+      if (view.read !== undefined && compareMarks(read as ReadMark, view.read) === 0) continue
+      batch(() => {
+        setState('friends', id, 'read', read)
+        setState('friends', id, 'unread', unreadAfter(view.log, read, devices.isMine))
+      })
+      marked = true
+    }
+    if (marked) await saveFriends()
+    const ended = sharedLog.view().ended
+    for (const page of pages) {
+      const id = byInc.get(page.inc)
+      const session = id === undefined ? undefined : sessions.get(id)
+      if (session === undefined || ended.has(page.inc)) continue
+      const keys = page.entries.map(entryKey)
+      for (const key of keys) paged.add(key)
+      try {
+        await session.takeEntries(page.entries)
+      } finally {
+        for (const key of keys) paged.delete(key)
+      }
+    }
+  }
   /** The friendship a friend record holds a pair secret for, if any. */
   function heldInc(view: FriendRecord): string | undefined {
     return view.inc !== undefined && view.secret !== undefined ? view.inc : undefined
@@ -987,23 +1049,27 @@ export async function createMessenger(deps: MessengerDeps) {
     log: (id, event) => {
       const before = state.friends[id]?.log.entries ?? []
       const seen = new Set(before.map(entryKey))
-      // Theirs, from whichever of their devices: anything not by one of yours.
+      const read = state.friends[id]?.read
+      // Theirs, from whichever of their devices: anything not by one of yours, and not brought by
+      // a history page from another of your devices, which is no news to be told of.
       const arrived = event.log.entries.filter(
-        (entry) => !devices.isMine(entry.author) && !seen.has(entryKey(entry)),
+        (entry) =>
+          !devices.isMine(entry.author) &&
+          !seen.has(entryKey(entry)) &&
+          !paged.has(entryKey(entry)) &&
+          (read === undefined || compareMarks(entry, read) > 0),
       )
       batch(() => {
         setState('friends', id, 'log', event.log)
-        if (arrived.length > 0)
-          setState(
-            'friends',
-            id,
-            produce((view) => {
-              view.unread += arrived.length
-              view.typing = false
-            }),
-          )
+        setState('friends', id, 'unread', unreadAfter(event.log, read, devices.isMine))
+        if (arrived.length > 0) setState('friends', id, 'typing', false)
       })
       keepUntilWritten(store.set(KEYS.log(id), event.log))
+      // What this device wrote goes to your others as soon as a letter to a friend would.
+      const wrote = event.log.entries.some(
+        (entry) => entry.author === signer.id && !seen.has(entryKey(entry)),
+      )
+      sharedLog.chatsChanged(wrote ? SYNC_WAIT_MS : undefined)
       const view = friend(id)
       if (view !== undefined) for (const entry of arrived) events.onMessage?.(view, entry)
     },
@@ -1559,9 +1625,14 @@ export async function createMessenger(deps: MessengerDeps) {
     // A friendship that begins here, rather than one read back or brought by a link bundle.
     const inc = record.inc ?? (log === undefined ? dataSync.newInc() : undefined)
     const room = await pairRoom(crypto, self, record.id)
+    const chat = log ?? emptyLog(room)
+    // On the first start with read marks only, a chat kept from before counts as read up to where
+    // it was, since unread wasn't kept then. After that, a chat with no mark has nothing read.
+    const read = record.read ?? (readMarksBegin ? theirNewest(chat) : undefined)
     setState('friends', record.id, {
       ...record,
       ...(inc === undefined ? {} : { inc }),
+      ...(read === undefined ? {} : { read }),
       handle: cleanHandle(record.handle),
       devices: 1,
       seesThisDevice: true,
@@ -1570,8 +1641,8 @@ export async function createMessenger(deps: MessengerDeps) {
       online: false,
       presence: { status: 'online', message: '' },
       typing: false,
-      log: log ?? emptyLog(room),
-      unread: 0,
+      log: chat,
+      unread: unreadAfter(chat, read, devices.isMine),
       notes: [],
     })
     if (inc !== undefined && record.inc === undefined)
@@ -1737,6 +1808,7 @@ export async function createMessenger(deps: MessengerDeps) {
   }
 
   // Load what's stored, then connect.
+  const readMarksBegin = (await store.get(KEYS.readMarks)) !== true
   const { readable, unreadable } = splitFriendRecords(await store.get(KEYS.friends))
   // Counts include what earlier runs set aside, so every start says so again.
   const friendsAside = await setAside(KEYS.unreadableFriends, unreadable)
@@ -1747,6 +1819,10 @@ export async function createMessenger(deps: MessengerDeps) {
     const room = await pairRoom(crypto, self, record.id)
     const log = await store.get(KEYS.log(record.id))
     await addFriend(record, isChatLog(log) && log.id === room ? log : emptyLog(room))
+  }
+  if (readMarksBegin) {
+    if (readable.length > 0) await saveFriends()
+    await store.set(KEYS.readMarks, true)
   }
 
   /** Sealing keys of your devices on your list, this one's included. */
@@ -1818,7 +1894,6 @@ export async function createMessenger(deps: MessengerDeps) {
       // Nobody to write to once they've removed you.
       recipient: async (id) =>
         friend(id)?.removedYouAt === undefined ? recipient(id, friendMailSecret(id)) : undefined,
-      ownDevices: () => selfRecipient(),
       takeEntries: async (id, entries) => {
         const session = sessions.get(id)
         if (session === undefined) return false
@@ -2769,7 +2844,15 @@ export async function createMessenger(deps: MessengerDeps) {
     /** The traits of someone's pixel pigeon (docs/design.md, Avatars). */
     avatarOf: (id: PeerId) => avatarFor(crypto, id),
     markRead: (id: PeerId) => {
-      if (state.friends[id]?.unread !== 0) setState('friends', id, 'unread', 0)
+      const view = state.friends[id]
+      if (view === undefined) return
+      const read = laterMark(view.read, theirNewest(view.log))
+      if (view.unread !== 0) setState('friends', id, 'unread', 0)
+      if (read === undefined || (view.read !== undefined && compareMarks(read, view.read) === 0))
+        return
+      setState('friends', id, 'read', read)
+      keepUntilWritten(saveFriends())
+      sharedLog.chatsChanged()
     },
     isFriend,
     rename: dataSync.rename,

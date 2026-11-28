@@ -4,6 +4,7 @@
 import {
   appendDeviceEntry,
   emptyDeviceLog,
+  emptyLog,
   oldIncarnation,
   readOp,
   type SharedEntry,
@@ -24,7 +25,7 @@ import {
 import { createDataSync } from './data-sync.ts'
 import { MUTED_FOREVER } from './friends.ts'
 import { LETTER_WAIT_MS } from './letters.ts'
-import { loadSharedLog, SYNC_WAIT_MS } from './shared-log.ts'
+import { CHAT_LETTERS_PER_DAY, CHAT_WAIT_MS, loadSharedLog, SYNC_WAIT_MS } from './shared-log.ts'
 
 type Side = Awaited<ReturnType<typeof messenger>>
 
@@ -347,5 +348,129 @@ describe('friends made on another device', () => {
     const both = [mika.messenger.self, sam.messenger.self].sort()
     expect(ids(pc)).toEqual(both)
     expect(ids(ph)).toEqual(both)
+  })
+})
+
+describe('chats on all your devices', () => {
+  /** The phone, away while the laptop and Mika talk, opened again where only mail reaches it. */
+  async function talkWhilePhoneAway(read: boolean) {
+    const { clock, lighthouse, laptop, mika, phone } = await rookWithMika()
+    const rookId = laptop.messenger.self
+    const id = mika.messenger.self
+    await away(phone)
+    await mika.messenger.send(rookId, 'are you coming?')
+    await flush(400)
+    await laptop.messenger.send(id, 'on my way')
+    await flush(400)
+    await mika.messenger.send(rookId, 'great')
+    await flush(400)
+    if (read) laptop.messenger.markRead(id)
+    await clock.tick(CHAT_WAIT_MS)
+    await flush(800)
+    const back = await messenger(createMemoryNetwork(), 'rook-phone', {
+      clock,
+      lighthouse,
+      store: phone.store,
+    })
+    await flush(400)
+    await back.messenger.checkMail()
+    await flush(800)
+    return { clock, laptop, mika, back, id }
+  }
+
+  it('brings what was said live on the laptop to the phone by mail, read as it was read', async () => {
+    const { back, id } = await talkWhilePhoneAway(true)
+    const chat = back.messenger.friend(id)
+    expect(chat?.log.entries.map((entry) => entry.text)).toEqual([
+      'are you coming?',
+      'on my way',
+      'great',
+    ])
+    expect(chat?.unread).toBe(0)
+  })
+
+  it('leaves unread there what nobody read yet, and reading it on one reads it on the other', async () => {
+    const { clock, laptop, back, id } = await talkWhilePhoneAway(false)
+    expect(back.messenger.friend(id)?.unread).toBe(2)
+    expect(laptop.messenger.friend(id)?.unread).toBe(2)
+    back.messenger.markRead(id)
+    await clock.tick(CHAT_WAIT_MS)
+    await flush(800)
+    await laptop.messenger.checkMail()
+    await flush(800)
+    expect(laptop.messenger.friend(id)?.unread).toBe(0)
+  })
+})
+
+describe('what you haven’t read', () => {
+  it('stays unread across a reload, and reading marks it from their newest message', async () => {
+    const network = createMemoryNetwork()
+    const clock = fakeClock(NOON)
+    const rook = await messenger(network, 'rook', { clock })
+    const mika = await messenger(network, 'mika', { clock })
+    await pairWith(rook, mika)
+    const rookId = rook.messenger.self
+    const id = mika.messenger.self
+    await mika.messenger.send(rookId, 'one')
+    await mika.messenger.send(rookId, 'two')
+    await flush(400)
+    expect(rook.messenger.friend(id)?.unread).toBe(2)
+    await rook.messenger.close()
+    await flush()
+    const again = await messenger(network, 'rook', { clock, store: rook.store })
+    await flush(400)
+    expect(again.messenger.friend(id)?.unread).toBe(2)
+    await again.messenger.send(id, 'mine, last')
+    await flush(400)
+    again.messenger.markRead(id)
+    const read = again.messenger.friend(id)?.read
+    expect(read?.author).toBe(id)
+    expect(again.messenger.friend(id)?.unread).toBe(0)
+  })
+})
+
+describe('letters due only for chats', () => {
+  it('go at most so many a day, so chatting never runs past what a Lighthouse takes', async () => {
+    const laptop = fakeSigner('cap:laptop')
+    const phone = fakeSigner('cap:phone')
+    const added = await appendDeviceEntry(
+      fakeCrypto,
+      emptyDeviceLog(laptop.id),
+      laptop,
+      { kind: 'add', device: phone.id, name: 'Phone' },
+      1,
+    )
+    if (!added.ok) throw new Error('add')
+    const clock = fakeClock(NOON)
+    let sent = 0
+    let n = 0
+    const keeper = await loadSharedLog({
+      ...{ crypto: fakeCrypto, signer: laptop, store: createMemoryStore(), clock },
+      ...{ self: laptop.id, devices: { own: () => added.log, status: () => 'active' } },
+      stopped: () => false,
+      mailbox: {
+        send: async () => {
+          sent += 1
+        },
+      } as never,
+      recipient: async () => ({}) as never,
+      chats: {
+        // Each look finds the chat read further: news every time.
+        held: () => [
+          {
+            inc: 'aaaaaaaaaaaaaaaaaaaaaaaaaa',
+            log: emptyLog('pair:cap'),
+            read: { lamport: ++n, author: laptop.id, seq: 1 },
+          },
+        ],
+        take: async () => undefined,
+      },
+    })
+    for (let i = 0; i < CHAT_LETTERS_PER_DAY + 20; i++) {
+      keeper.chatsChanged()
+      await clock.tick(CHAT_WAIT_MS)
+      await flush(20)
+    }
+    expect(sent).toBe(CHAT_LETTERS_PER_DAY)
   })
 })

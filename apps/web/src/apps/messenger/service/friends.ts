@@ -88,6 +88,7 @@ export function createFriends(deps: FriendsDeps): Friends {
           renew,
           begun,
           knows,
+          read,
         }): FriendRecord => ({
           id,
           handle,
@@ -101,6 +102,7 @@ export function createFriends(deps: FriendsDeps): Friends {
           ...(knows === undefined || knows.secret !== secret
             ? {}
             : { knows: { secret: knows.secret, removed: [...knows.removed] } }),
+          ...(read === undefined ? {} : { read: { ...read } }),
         }),
       ),
     )

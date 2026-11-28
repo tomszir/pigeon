@@ -12,6 +12,11 @@
 // A letter also says which friendships this device holds a pair secret for, and carries friend
 // cards (friend-cards.ts) for those another device said it lacks, as many as fit beside the
 // entries; the rest go in the next letter.
+//
+// And it says how far this device holds and has read each chat, and carries history pages a
+// device lacks (chat-sync.ts). A letter due only for chats waits `CHAT_WAIT_MS` after the last
+// chat change, and at most `CHAT_LETTERS_PER_DAY` go a UTC day, so chatting never runs your self
+// mail past what a Lighthouse takes; chat news also rides along with any other letter.
 import {
   appendShared,
   batchShared,
@@ -28,6 +33,7 @@ import {
   type Letter,
   MAX_SYNC_BATCH,
   MAX_SYNC_CARDS,
+  MAX_SYNC_PAGES,
   missingShared,
   newPeer,
   type PeerId,
@@ -53,6 +59,18 @@ import {
 import { type Accessor, createSignal } from 'solid-js'
 import type { Clock } from '../../../platform/clock/clock.ts'
 import type { Store } from '../../../platform/storage/storage.ts'
+import {
+  type ChatPeer,
+  type ChatState,
+  carriedWith,
+  chatStates,
+  type HeldChat,
+  type Page,
+  planPages,
+  readChatState,
+  readPage,
+  statesKey,
+} from './chat-sync.ts'
 import { type CardPeer, dueCards } from './friend-cards.ts'
 import type { Mailbox, Recipient } from './mailbox.ts'
 import { KEYS } from './stored.ts'
@@ -65,6 +83,12 @@ export const SYNC_PADS: readonly number[] = [4096, 16_384, 40_960]
 
 /** Entries' bytes in one `sync-entries` message, well inside one envelope. */
 const ROOM_ENTRY_BYTES = 40_000
+
+/** How long a letter due only for chats waits after the last chat change. */
+export const CHAT_WAIT_MS = 60 * 1000
+
+/** Letters due only for chats a device sends in one UTC day at most. */
+export const CHAT_LETTERS_PER_DAY = 100
 
 /** The most a letter's body holds before its pad: the largest pad, with room for the field. */
 const LETTER_BYTES = (SYNC_PADS.at(-1) as number) - 16
@@ -82,6 +106,17 @@ export interface CardSource {
    * letter carrying `log`, its device log then.
    */
   readonly take: (cards: readonly unknown[], from: PeerId, log: DeviceLog) => Promise<void>
+}
+
+/** Chats beside the log: the ones this device holds, and taking what another said and sent. */
+export interface ChatSource {
+  readonly held: () => readonly HeldChat[]
+  /** Another of your devices' chat states (read marks), then its pages, as `from` sent them. */
+  readonly take: (
+    states: ReadonlyMap<string, ChatState>,
+    pages: readonly Page[],
+    from: PeerId,
+  ) => Promise<void>
 }
 
 export interface SharedLogDeps {
@@ -104,6 +139,8 @@ export interface SharedLogDeps {
   readonly onChange?: ((view: SharedView, before: SharedView) => Promise<void>) | undefined
   /** Friend cards; without them, letters carry the log alone. */
   readonly cards?: CardSource | undefined
+  /** Chats; without them, letters say nothing of chats. */
+  readonly chats?: ChatSource | undefined
 }
 
 export interface SharedLogKeeper {
@@ -129,6 +166,11 @@ export interface SharedLogKeeper {
   readonly removalAt: (removed: readonly PeerId[]) => number
   /** The friendships this device holds may have changed: said, and cards sent, at the next send. */
   readonly holdsChanged: () => void
+  /**
+   * A chat or its read mark changed here: said, and pages sent, after `wait` (`CHAT_WAIT_MS`
+   * unless given).
+   */
+  readonly chatsChanged: (wait?: number) => void
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -205,6 +247,81 @@ export async function loadSharedLog(deps: SharedLogDeps): Promise<SharedLogKeepe
     await store.set(KEYS.sharedHolds, Object.fromEntries(kept))
   }
 
+  /** Per other device: what it said of each chat, what was carried to it, and what it was told. */
+  interface ChatPeers {
+    readonly told?: string | undefined
+    readonly chats: ReadonlyMap<string, ChatPeer>
+  }
+  const storedChats = await store.get(KEYS.sharedChats)
+  const chatPeers = new Map<PeerId, ChatPeers>(
+    isObject(storedChats)
+      ? Object.entries(storedChats).flatMap(([device, value]) => {
+          if (!isObject(value) || !isObject(value['chats'])) return []
+          const chats = new Map<string, ChatPeer>(
+            Object.entries(value['chats']).flatMap(([inc, kept]) =>
+              isObject(kept)
+                ? [
+                    [
+                      inc,
+                      {
+                        summary: readChatState({ summary: kept['summary'] })?.summary ?? {},
+                        carried: readChatState({ summary: kept['carried'] })?.summary ?? {},
+                        ...(kept['heard'] === true ? { heard: true } : {}),
+                      },
+                    ],
+                  ]
+                : [],
+            ),
+          )
+          const told = typeof value['told'] === 'string' ? value['told'] : undefined
+          return [[device, { told, chats }]]
+        })
+      : [],
+  )
+  const chatPeer = (device: PeerId): ChatPeers => chatPeers.get(device) ?? { chats: new Map() }
+  async function keepChats() {
+    const kept = [...chatPeers].map(([device, peer]) => [
+      device,
+      {
+        ...(peer.told === undefined ? {} : { told: peer.told }),
+        chats: Object.fromEntries(peer.chats),
+      },
+    ])
+    await store.set(KEYS.sharedChats, Object.fromEntries(kept))
+  }
+  /** Letters sent today that were due only for chats. */
+  const storedDay = await store.get(KEYS.chatLetters)
+  let chatDay = isObject(storedDay)
+    ? {
+        day: typeof storedDay['day'] === 'string' ? storedDay['day'] : '',
+        count: typeof storedDay['count'] === 'number' ? storedDay['count'] : 0,
+      }
+    : { day: '', count: 0 }
+  const today = () => new Date(clock.now()).toISOString().slice(0, 10)
+  const chatRoom = () => chatDay.day !== today() || chatDay.count < CHAT_LETTERS_PER_DAY
+  /** Chat news waits to be said: from when it may go alone. */
+  let chatOwed = false
+  let chatReadyAt = 0
+  /** When the pending chat send fires, if one is pending. */
+  let chatTimerAt: number | undefined
+  /**
+   * A chat changed: said after `wait`, `CHAT_WAIT_MS` unless sooner was asked for (what you wrote
+   * here goes after `SYNC_WAIT_MS`, as a letter to a friend does).
+   */
+  function chatsChanged(wait = CHAT_WAIT_MS) {
+    if (deps.chats === undefined) return
+    const at = clock.now() + wait
+    chatOwed = true
+    // A send already due by then covers this change: it reads every chat as it is when it goes.
+    if (chatTimerAt !== undefined && chatTimerAt <= at) return
+    chatReadyAt = at
+    chatTimerAt = at
+    void clock.sleep(wait).then(() => {
+      if (chatTimerAt === at) chatTimerAt = undefined
+      return flush()
+    })
+  }
+
   const active = () => deps.devices.status() === 'active'
   const context = (): FoldContext => {
     const devices = deps.devices.own()
@@ -272,7 +389,7 @@ export async function loadSharedLog(deps: SharedLogDeps): Promise<SharedLogKeepe
    * goes at the next mail check; a page that didn't fit goes after the next wait.
    */
   async function flush(): Promise<void> {
-    if (!owed || deps.stopped() || !active() || deps.mailbox === undefined) return
+    if ((!owed && !chatOwed) || deps.stopped() || !active() || deps.mailbox === undefined) return
     const to = others()
     if (to.length === 0) return
     const at = owedAt
@@ -285,8 +402,26 @@ export async function loadSharedLog(deps: SharedLogDeps): Promise<SharedLogKeepe
     const owedCards = cards === undefined ? [] : dueCards(cards.sendable(), to.map(cardPeer))
     // What it holds goes in every letter, and in one of its own only when the log shows a
     // friendship this device lacks and a device wasn't told since: that's how it asks for cards.
-    const tell = lacksCards() && to.some((device) => cardPeer(device).told !== told)
-    if (letter === undefined && owedCards.length === 0 && !tell) return settle(at)
+    // A device holding friendships says so once too, so your other devices send it their chats.
+    const asks = lacksCards() || (deps.chats !== undefined && holds.length > 0)
+    const tell = asks && to.some((device) => cardPeer(device).told !== told)
+    // Chats: what this device holds and has read of each, and the pages your devices lack.
+    const { chats } = deps
+    const held = chats?.held() ?? []
+    const states = chats === undefined ? {} : chatStates(held)
+    const statesSaid = statesKey(states)
+    const chatPeerList = to.map((device) => ({
+      holds: cardPeer(device).holds,
+      chat: (inc: string) => chatPeer(device).chats.get(inc),
+    }))
+    const chatNews =
+      chats !== undefined &&
+      (to.some((device) => chatPeer(device).told !== statesSaid) ||
+        planPages(held, chatPeerList, LETTER_BYTES, 1).pages.length > 0)
+    const chatAlone = chatOwed && clock.now() >= chatReadyAt && chatRoom() && chatNews
+    if (!chatNews) chatOwed = false
+    const otherwise = letter !== undefined || owedCards.length > 0 || tell
+    if (!otherwise && !chatAlone) return owed ? settle(at) : undefined
     const recipient = await deps.recipient(to)
     if (recipient === undefined) return
     const base = {
@@ -318,7 +453,20 @@ export async function loadSharedLog(deps: SharedLogDeps): Promise<SharedLogKeepe
       sent.push(inc)
       size += bytes
     }
-    const body = syncBody({ ...base, cards: carded })
+    // Chat states, then as many pages as fit in what's left.
+    const withStates = JSON.stringify(states).length + 12
+    const room = Math.max(0, LETTER_BYTES - size - withStates)
+    const planned =
+      chats === undefined
+        ? { pages: [], more: false }
+        : planPages(held, chatPeerList, room, MAX_SYNC_PAGES)
+    const body = syncBody({
+      ...base,
+      cards: carded,
+      ...(chats === undefined
+        ? {}
+        : { chats: states, pages: planned.pages as unknown as readonly Json[] }),
+    })
     // For them alone when put again, and kept until each has taken it: each letter carries only
     // what earlier ones didn't, so none takes another's place.
     await deps.mailbox.send(SYNC_MAIL_KIND, recipient, padded(body), { pinned: true })
@@ -331,8 +479,66 @@ export async function loadSharedLog(deps: SharedLogDeps): Promise<SharedLogKeepe
       }
       await keepHolds()
     }
-    await settle(at)
+    if (chats !== undefined) {
+      for (const device of to) {
+        const peer = chatPeer(device)
+        const next = new Map(peer.chats)
+        const holdsThere = cardPeer(device).holds
+        for (const page of planned.pages)
+          if (holdsThere === undefined || holdsThere.has(page.inc))
+            next.set(page.inc, carriedWith(next.get(page.inc), page))
+        chatPeers.set(device, { told: statesSaid, chats: next })
+      }
+      await keepChats()
+      if (!otherwise) {
+        chatDay =
+          chatDay.day === today()
+            ? { day: chatDay.day, count: chatDay.count + 1 }
+            : { day: today(), count: 1 }
+        await store.set(KEYS.chatLetters, chatDay)
+      }
+      chatOwed = false
+      if (planned.more) chatsChanged()
+    }
+    if (owed) await settle(at)
     if (letter?.more === true || moreCards) soon()
+  }
+
+  /** `device` said how far it holds and has read each chat, and sent pages. */
+  async function heardChats(
+    device: PeerId,
+    said: ReadonlyMap<string, unknown>,
+    raw: readonly unknown[],
+  ) {
+    const { chats } = deps
+    if (chats === undefined) return
+    const states = new Map<string, ChatState>()
+    for (const [inc, value] of said) {
+      const state = readChatState(value)
+      if (state !== undefined) states.set(inc, state)
+    }
+    const peer = chatPeer(device)
+    const next = new Map(peer.chats)
+    for (const [inc, state] of states) {
+      // Its first word on a chat since pages began going to it: a page it dropped before it held
+      // the friendship is sent again, from what it says now.
+      const before = next.get(inc)
+      next.set(inc, {
+        summary: state.summary,
+        carried: before?.heard === true ? before.carried : {},
+        heard: true,
+      })
+    }
+    chatPeers.set(device, { ...peer, chats: next })
+    await keepChats()
+    const pages = raw.flatMap((value) => {
+      const page = readPage(value)
+      return page === undefined ? [] : [page]
+    })
+    await chats.take(states, pages, device)
+    // It lacks something this device holds: said and sent after the wait.
+    const list = [{ holds: cardPeer(device).holds, chat: (inc: string) => next.get(inc) }]
+    if (planPages(chats.held(), list, LETTER_BYTES, 1).pages.length > 0) chatsChanged()
   }
 
   /** The log shows a friendship this device holds no pair secret for. */
@@ -374,6 +580,8 @@ export async function loadSharedLog(deps: SharedLogDeps): Promise<SharedLogKeepe
   // Owed before a reload, or a friendship shown that this device lacks: sent after the wait, or
   // at the next mail check.
   if (owed || lacksCards()) soon()
+  // What changed in chats before a reload is said once the wait has passed.
+  if (deps.chats !== undefined) chatsChanged()
 
   return {
     view,
@@ -402,6 +610,8 @@ export async function loadSharedLog(deps: SharedLogDeps): Promise<SharedLogKeepe
         if (body.cards.length > 0) await deps.cards.take(body.cards, letter.from, body.log)
         if (body.holds !== undefined) await heardHolds(letter.from, body.holds)
       }
+      // Chats after cards, so a friendship a card just brought takes its pages.
+      if (deps.chats !== undefined) await heardChats(letter.from, body.chats, body.pages)
       // It holds more than it carried, perhaps for what it thought this device held: it's
       // answered with this device's summary, so it learns what to send.
       const behind = await behindShared(crypto, log, body.summary)
@@ -444,5 +654,6 @@ export async function loadSharedLog(deps: SharedLogDeps): Promise<SharedLogKeepe
     holdsChanged: () => {
       if (deps.cards !== undefined) soon()
     },
+    chatsChanged: (wait) => chatsChanged(wait),
   }
 }
