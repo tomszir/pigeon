@@ -104,8 +104,13 @@ apps/
       apps/     One folder per app (messenger, network, reader, explorer, help, about),
                 each holding one folder per component: apps/<app>/<component>/. The
                 Messenger's state lives in messenger/service/: it loads friends and
-                chats from the Store, runs a core pair session per friend, hosts and
+                chats from the Store, runs a space session per chat, hosts and
                 answers invites, and exposes Solid state the windows draw;
+                service/spaces.ts is the chats as spaces (ADR-0067, createSpaces): one session
+                each, with its rooms, catch-up, letters, history pages and typing; a pair chat
+                is a pair space read from its friend record, with nothing changed on the wire
+                or in storage; service/rooms.ts says which rooms each session is in
+                (createRoomPlaces), for spaces, farewells and the self room alike;
                 service/messenger.ts is what windows are given: the Messenger interface, written
                 out in role interfaces (MessengerFriends, MessengerChats, MessengerInvites,
                 MessengerDevices, MessengerMail and so on), and the views and results its members
