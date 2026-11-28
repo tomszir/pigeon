@@ -1,0 +1,16 @@
+defect: `mail:space` is sealed as `v: 1` to a device without HPKE, so its commitment doesn't name its kind
+test: packages/core src/spaces/space-mail.test.ts
+expect: is sealed only with HPKE
+
+diff --git a/packages/core/src/mail/mail.ts b/packages/core/src/mail/mail.ts
+index 0fd114c..644fe59 100644
+--- a/packages/core/src/mail/mail.ts
++++ b/packages/core/src/mail/mail.ts
+@@ -287,7 +287,6 @@ export async function sealMail(
+     else skipped.push(device.device)
+   }
+   const hpke = devices.every((device) => device.hpke !== undefined)
+-  if (!hpke && HPKE_ONLY.has(signed.kind)) return err('no-hpke')
+   // Every device checks this, so a sender can't hand different devices different letters.
+   const commit = await seal.hkdf(contentKey, hpke ? commitInfo(signed.kind) : COMMIT_INFO, 32)
+   for (const { device, peer } of usable) {

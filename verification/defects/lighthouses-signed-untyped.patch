@@ -1,0 +1,16 @@
+defect: a Lighthouse statement is signed with no `v` so it doesn't say what it is
+test: packages/core src/identity/signed-kinds.test.ts
+expect: says what it is in every kind
+
+diff --git a/packages/core/src/spaces/lighthouses.ts b/packages/core/src/spaces/lighthouses.ts
+index ded29bb..a9993be 100644
+--- a/packages/core/src/spaces/lighthouses.ts
++++ b/packages/core/src/spaces/lighthouses.ts
+@@ -86,7 +86,6 @@ const addressPart = (address: LighthouseAddress): Json => ({
+ /** The bytes a statement is signed over: what it is, whose, by which device, and the list. */
+ export const statementBytes = (statement: Omit<LighthouseStatement, 'sig'>): Uint8Array =>
+   canonicalBytes({
+-    v: LIGHTHOUSES_CONTEXT,
+     identity: statement.identity,
+     device: statement.device,
+     list: statement.list.map(addressPart),
