@@ -36,9 +36,9 @@ const KEY = base64UrlEncode(
 const browser = createECDH('prime256v1')
 browser.generateKeys()
 const part = (value: unknown) => base64UrlEncode(utf8Encode(JSON.stringify(value)))
-const tokens = (count = 14, origin = 'https://jmt17.google.com') =>
+const tokens = (count = 14, origin = 'https://jmt17.google.com', ahead = -60) =>
   Array.from({ length: count }, (_, day) => {
-    const input = `${part({ typ: 'JWT', alg: 'ES256' })}.${part({ aud: origin, exp: NOW / 1000 + 86_400 * (day + 1) - 60, sub: 'https://pigeon.tomszir.com' })}`
+    const input = `${part({ typ: 'JWT', alg: 'ES256' })}.${part({ aud: origin, exp: NOW / 1000 + 86_400 * (day + 1) + ahead, sub: 'https://pigeon.tomszir.com' })}`
     const sig = sign('sha256', Buffer.from(input), {
       key: vapid.privateKey,
       dsaEncoding: 'ieee-p1363',
@@ -76,13 +76,17 @@ const put = (n: number, bell = true): LighthouseRequest => ({
   ...(bell ? { bell: base64Encode(utf8Encode('the bell')) } : {}),
 })
 
-function lighthouseWith(platform: PushPlatform | undefined, path = ':memory:') {
+function lighthouseWith(
+  platform: PushPlatform | undefined,
+  path = ':memory:',
+  clock = { now: NOW },
+) {
   const store = createSqliteStore(path)
   const lighthouse = createLighthouse({
     signer: fakeSigner('lighthouse'),
     crypto: fakeCrypto,
     store,
-    now: () => NOW,
+    now: () => clock.now,
     name: 'Push',
     software: { name: 'pigeon-lighthouse', version: '0.0.0' },
     push:
@@ -141,6 +145,23 @@ describe('push at the Node Lighthouse', () => {
     await ask(put(2, false))
     await ask(put(1))
     await lighthouse.settled()
+    expect(sent.length).toBe(1)
+  })
+
+  it('holds a bell until a token signed by a clock ahead is due', async () => {
+    const { sent, platform } = recording()
+    const clock = { now: NOW }
+    const { lighthouse, ask, hello } = lighthouseWith(platform, ':memory:', clock)
+    await hello
+    // Signed by a device clock four minutes ahead: the first exp is a day and four minutes off.
+    const early = { vapid: { key: KEY, tokens: tokens(14, 'https://jmt17.google.com', 240) } }
+    expect(await ask(await pushAdd(early))).toMatchObject({ type: 'pushed' })
+    await ask(put(1))
+    await lighthouse.settled()
+    await lighthouse.pushes()
+    expect(sent.length).toBe(0)
+    clock.now += 4 * 60_000 + 1000
+    await lighthouse.pushes()
     expect(sent.length).toBe(1)
   })
 

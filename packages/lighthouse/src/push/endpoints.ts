@@ -17,14 +17,20 @@ export const DEFAULT_PUSH_SERVICES: readonly string[] = [
 
 /**
  * An endpoint as it's taken: `https://`, a host name of lowercase labels with no port or user,
- * and a path of URL characters with no fragment. Each endpoint has one spelling, so no two
+ * and a path of URL characters with no fragment or dot segment. Each endpoint has one spelling, so no two
  * spellings of one endpoint can be registered apart.
  */
 const ENDPOINT =
   /^https:\/\/((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9])(\/[A-Za-z0-9\-._~%!$&'()*+,;=:@/?]*)$/
 
 /** The endpoint's host, if it's written as an endpoint is taken. */
-const hostOf = (endpoint: string): string | undefined => ENDPOINT.exec(endpoint)?.[1]
+/** A `.` or `..` path segment, written plainly or percent-encoded, which a URL parser removes. */
+const DOT_SEGMENT = /\/(?:\.|%2e){1,2}(?=\/|\?|$)/i
+
+const hostOf = (endpoint: string): string | undefined => {
+  const match = ENDPOINT.exec(endpoint)
+  return match === null || DOT_SEGMENT.test(match[2] ?? '') ? undefined : match[1]
+}
 
 /** The endpoint's origin, which its VAPID tokens' `aud` names. */
 export const pushOrigin = (endpoint: string): string => `https://${hostOf(endpoint) ?? ''}`

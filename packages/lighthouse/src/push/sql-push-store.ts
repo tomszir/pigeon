@@ -91,8 +91,12 @@ export function createSqlPushStore(db: SqlDatabase): PushStore {
         push.tags.length,
         push.failures,
       )
-      for (const print of new Set(push.tags))
-        db.exec('INSERT INTO push_tags (print, endpoint) VALUES (?, ?)', print, push.endpoint)
+      // One statement for every print: one write, never half a set.
+      db.exec(
+        'INSERT INTO push_tags (print, endpoint) SELECT DISTINCT value, ? FROM json_each(?)',
+        push.endpoint,
+        JSON.stringify(push.tags),
+      )
     },
     async remove(endpoint) {
       return remove(endpoint)

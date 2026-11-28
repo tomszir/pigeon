@@ -16,7 +16,7 @@ import {
 import type { Limits } from '../limits/limits.ts'
 import { pushEndpointAllowed, pushOrigin } from './endpoints.ts'
 import type { PushStore, StoredPush } from './push-store.ts'
-import { checkTokens, tokenAt, type VerifyEs256 } from './vapid.ts'
+import { checkTokens, TOKEN_SPACING, tokenAt, type VerifyEs256 } from './vapid.ts'
 
 /** The least time between two pushes to one subscription, in ms. */
 export const PUSH_SPACING_MS: number = 15 * 1000
@@ -135,6 +135,12 @@ export function createPushRelay(
   async function send(push: StoredPush, bell: Uint8Array, at: number, state: Spacing) {
     const token = tokenAt(push.tokens, at)
     if (token === undefined) return
+    // A first token signed by a clock a few minutes ahead isn't due yet: a push service refuses an
+    // `exp` more than a day off, which would count as a failure. The bell waits for it.
+    if (token.exp * 1000 > at + TOKEN_SPACING * 1000) {
+      state.pending = bell
+      return
+    }
     state.busy = true
     state.last = at
     pushed.set(push.endpoint, pushedToday(push.endpoint, at) + 1)
@@ -193,7 +199,9 @@ export function createPushRelay(
       )
       if (tokens === undefined || !(await platform.onCurve(bytes(keys.p256dh))))
         return error('malformed')
-      // An endpoint is replaced only by whoever holds its drop value, and a drop hash names one.
+      // An endpoint is replaced only with its drop hash, and a drop hash names one endpoint. The
+      // hash isn't secret from a Lighthouse that holds it, so a device gives each Lighthouse a
+      // drop value of its own.
       const held = await store.get(endpoint, at)
       if (held !== undefined && held.drop !== request.drop) return error('taken')
       const other = await store.byDrop(request.drop, at)

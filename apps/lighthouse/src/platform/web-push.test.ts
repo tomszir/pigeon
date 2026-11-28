@@ -212,6 +212,11 @@ describe('push endpoints', () => {
       'https://[::1]/x',
       'https://fcm.googleapis.com/x#frag',
       'https://fcm.googleapis.com',
+      // Dot segments, plain or encoded: the same endpoint as /fcm/send/abc once parsed.
+      'https://fcm.googleapis.com/fcm/send/./abc',
+      'https://fcm.googleapis.com/fcm/send/x/../abc',
+      'https://fcm.googleapis.com/fcm/send/x/%2e%2E/abc',
+      'https://fcm.googleapis.com/fcm/send/abc/.',
     ])
       expect(pushEndpointAllowed(endpoint, DEFAULT_PUSH_SERVICES), endpoint).toBe(false)
     expect(pushEndpointAllowed('https://fcm.googleapis.com/x', [])).toBe(false)
