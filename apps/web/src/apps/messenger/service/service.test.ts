@@ -1326,6 +1326,33 @@ describe('unreadable saved friends', () => {
     expect(await rook.store.get('friends-unreadable')).toEqual([bad])
   })
 
+  it('starts when two sessions want one room, a farewell and a friendship on one secret (#287)', async () => {
+    const network = createMemoryNetwork()
+    const { a: rook } = await pair(network)
+    await rook.messenger.close()
+    const [mika] = (await rook.store.get('friends')) as { id: string; secret: string }[]
+    if (mika === undefined) throw new Error('no friend')
+    // A farewell kept for a friend who came back on the same secret.
+    await rook.store.set('farewells', [{ id: mika.id, secret: mika.secret }])
+    const strict = createMemoryNetwork({ oneJoinPerRoom: true })
+    const again = await messenger(strict, 'rook', { store: rook.store })
+    expect(again.messenger.friends().map((view) => view.handle)).toEqual(['Mika'])
+    // Each room joined once.
+    const pairJoins = strict.joins
+      .map((join) => join.name)
+      .filter((name) => name.startsWith('pair:'))
+    expect(new Set(pairJoins).size).toBe(pairJoins.length)
+    // Two friends on one secret start too.
+    await again.messenger.close()
+    const eve = { ...mika, id: fakeSigner('eve').id, handle: 'Eve' }
+    await rook.store.set('farewells', [])
+    await rook.store.set('friends', [mika, eve] as never)
+    const third = await messenger(createMemoryNetwork({ oneJoinPerRoom: true }), 'rook', {
+      store: rook.store,
+    })
+    expect(third.messenger.friends()).toHaveLength(2)
+  })
+
   it('keeps a stored value that is no list at all, and starts with no friends', async () => {
     const store = createMemoryStore()
     await store.set('friends', { not: 'a list' })
