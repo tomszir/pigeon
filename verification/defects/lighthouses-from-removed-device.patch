@@ -1,6 +1,6 @@
 defect: a Lighthouse statement counts from a device after its removal from the identity's log
 test: packages/core src/spaces/space-mail.test.ts
-expect: count from a device on the identity
+expect: count from a device active on the identity
 
 diff --git a/packages/core/src/spaces/lighthouses.ts b/packages/core/src/spaces/lighthouses.ts
 index 5ecd749..a53670c 100644
