@@ -263,7 +263,7 @@ Your devices keep the changes you make on any of them in a shared log (`shared-l
 A friendship's pair secret is never in an entry. Entries are kept for good and handed to every device linked later. A device that holds a friendship sends it to your devices that lack it as a card, beside the log, only in `mail:sync`.
 
 - A card is `{ record, log, book }`:
-  - `record`: the friend record as a link bundle carries it: `id`, `handle`, `addedAt`, `inc`, `petname`, `mutedUntil`, `secret`, `sealed`, and any `replacing` and `prior`. Never `renew` or `begun`, which are the sending device's own.
+  - `record`: the friend record as a link bundle carries it: `id`, `handle`, `addedAt`, `inc`, `petname`, `mutedUntil`, `secret`, `sealed`, and any `replacing` and `prior`. Never `renew` or `begun`, which are the sending device's own. Also `knows` `{ secret, removed }`, once the record came from a card itself (see below).
   - `log`: the friend's device log, checked as theirs.
   - `book`: their sealing keys and Lighthouses. Only keys signed by a device on that log are kept.
 - A card is sent only to a device that said it lacks that friendship, and only for a friendship the sender shows and the friend hasn't ended.
@@ -271,7 +271,9 @@ A friendship's pair secret is never in an entry. Entries are kept for good and h
   - The device takes it like a friend through a link: it saves them, takes their devices, keys and Lighthouses, and meets them.
   - A card whose friendship isn't shown yet waits (its `add` may come in a later letter), up to 200, until it shows, ends, or the device holds another friendship with that friend that ends.
   - A friendship the device already holds is moved only by replacement rounds, never by a card.
-- On the device that writes your list, a secret taken from a card is replaced (`renew`) when a device was removed at or after the secret was made (`replacing.at`, or `addedAt`). The device that sent it may not have heard of the removal and sealed it to the removed device too.
+- A taken record keeps `knows`: the devices removed in the device log of the letter that brought it, narrowed to those its own `knows` names when it has one for the same secret. So it lists only removals every device on the secret's way had heard of. A letter goes sealed to its sender's list as that log says, so a removal missing from it may have been sealed the secret.
+- On the device that writes your list, a secret taken from a card is replaced (`renew`) when this device knows of a removal its `knows` lacks.
+- A waiting card is taken only while the device that sent it is still on your list.
 
 ### Removed devices
 

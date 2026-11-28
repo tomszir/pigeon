@@ -59,7 +59,26 @@ export interface FriendRecord {
   readonly renew?: boolean | undefined
   /** The secret proposed here after that removal, until a round begins from it. */
   readonly begun?: string | undefined
+  /**
+   * For a secret taken from another of your devices' cards: the removals every device it passed
+   * through had heard of, so the device that writes your list knows whether a removed device may
+   * have been sealed it. Only for `secret`: a replacement since was sealed to the list as merged.
+   */
+  readonly knows?: SecretKnows | undefined
 }
+
+/** The removals heard of along the way a secret came, for that secret alone. */
+export interface SecretKnows {
+  readonly secret: string
+  readonly removed: readonly PeerId[]
+}
+
+export const isSecretKnows = (value: unknown): value is SecretKnows =>
+  typeof value === 'object' &&
+  value !== null &&
+  typeof (value as SecretKnows).secret === 'string' &&
+  Array.isArray((value as SecretKnows).removed) &&
+  (value as SecretKnows).removed.every((id) => typeof id === 'string' && isPeerId(id))
 
 /** A friend you removed who hasn't been told yet, and where to find them. */
 export interface FarewellRecord {
@@ -188,6 +207,7 @@ export function isFriendRecord(record: unknown): record is FriendRecord {
     (record['petname'] === undefined || typeof record['petname'] === 'string') &&
     (record['mutedUntil'] === undefined || typeof record['mutedUntil'] === 'number') &&
     (record['removedYouAt'] === undefined || typeof record['removedYouAt'] === 'number') &&
+    (record['knows'] === undefined || isSecretKnows(record['knows'])) &&
     isPlace(record)
   )
 }
@@ -324,6 +344,9 @@ const importedFriend = (record: FriendRecord): FriendRecord | undefined => {
     ...(record.prior === undefined ? {} : { prior: record.prior }),
     ...(record.renew === undefined ? {} : { renew: record.renew }),
     ...(record.begun === undefined ? {} : { begun: record.begun }),
+    ...(record.knows === undefined
+      ? {}
+      : { knows: { secret: record.knows.secret, removed: [...record.knows.removed] } }),
   }
 }
 

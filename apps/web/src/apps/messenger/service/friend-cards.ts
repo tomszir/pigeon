@@ -18,12 +18,17 @@ import {
   isLighthouseAddress,
   type Json,
   type PeerId,
-  type Removal,
   type SharedView,
   verifyDeviceLog,
   verifySealingKey,
 } from '@pigeon/core'
-import { type FriendRecord, type MailBook, readFriend, secretFlags } from './stored.ts'
+import {
+  type FriendRecord,
+  type MailBook,
+  readFriend,
+  type SecretKnows,
+  secretFlags,
+} from './stored.ts'
 
 /** A card as read: every part checked. */
 export interface FriendCard {
@@ -38,7 +43,8 @@ export const MAX_WAITING_CARDS = 200
 
 /** What a card says of a friend record: what's the friendship's, not what this device decided. */
 export function cardOf(record: FriendRecord, log: DeviceLog, book: MailBook | undefined): Json {
-  const { id, handle, addedAt, inc, petname, mutedUntil, secret, sealed, replacing, prior } = record
+  const { id, handle, addedAt, inc, petname, mutedUntil, secret, sealed, replacing, prior, knows } =
+    record
   return {
     record: {
       id,
@@ -50,6 +56,10 @@ export function cardOf(record: FriendRecord, log: DeviceLog, book: MailBook | un
       ...(secret === undefined ? {} : { secret }),
       // `renew` and `begun` are this device's own business: what it must propose.
       ...secretFlags({ sealed, replacing, prior }),
+      // What the devices it came through had heard of, while it's still that secret.
+      ...(knows === undefined || knows.secret !== secret
+        ? {}
+        : { knows: { secret: knows.secret, removed: [...knows.removed] } }),
     },
     log,
     ...(book === undefined ? {} : { book }),
@@ -117,13 +127,31 @@ export function fateOf(
 }
 
 /**
- * Whether the device that writes your list replaces a secret it takes from a card: when a device
- * was removed after the secret was made, the device that sent it may not have heard yet and
- * sealed it to the removed one too.
+ * The removals known along the way a card's secret came, once taken from a letter whose device
+ * log names `heard` as removed: the letter was sealed to its sender's list, so a device it didn't
+ * know was removed may have been sealed the secret too. Only what every device on the way had
+ * heard of counts.
  */
-export function renewsOnTake(record: FriendRecord, removals: Iterable<Removal>): boolean {
-  const since = record.replacing?.at ?? record.addedAt
-  for (const removal of removals) if (removal.at >= since) return true
+export function knowsOnTake(record: FriendRecord, heard: Iterable<PeerId>): SecretKnows {
+  const now = new Set(heard)
+  const before =
+    record.knows !== undefined && record.knows.secret === record.secret
+      ? record.knows.removed
+      : [...now]
+  return {
+    secret: record.secret as string,
+    removed: before.filter((device) => now.has(device)).sort(),
+  }
+}
+
+/**
+ * Whether the device that writes your list replaces a secret it takes from a card: when it knows
+ * of a removal some device the secret passed through hadn't heard of, so that device may have
+ * sealed it to the removed one.
+ */
+export function renewsOnTake(knows: SecretKnows, removed: Iterable<PeerId>): boolean {
+  const heard = new Set(knows.removed)
+  for (const device of removed) if (!heard.has(device)) return true
   return false
 }
 

@@ -87,6 +87,7 @@ export function createFriends(deps: FriendsDeps): Friends {
           prior,
           renew,
           begun,
+          knows,
         }): FriendRecord => ({
           id,
           handle,
@@ -97,6 +98,9 @@ export function createFriends(deps: FriendsDeps): Friends {
           ...(removedYouAt === undefined ? {} : { removedYouAt }),
           ...(secret === undefined ? {} : { secret }),
           ...secretFlags({ sealed, replacing, prior, renew, begun }),
+          ...(knows === undefined || knows.secret !== secret
+            ? {}
+            : { knows: { secret: knows.secret, removed: [...knows.removed] } }),
         }),
       ),
     )

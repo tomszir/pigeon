@@ -15,6 +15,7 @@ import {
   dueCards,
   type FriendCard,
   fateOf,
+  knowsOnTake,
   readCard,
   renewsOnTake,
 } from './friend-cards.ts'
@@ -140,15 +141,30 @@ describe('what happens to a card', () => {
 })
 
 describe('a secret taken from a card', () => {
-  it('is replaced when a device was removed after it was made', () => {
-    expect(renewsOnTake(record, [{ at: 999, by: self }])).toBe(false)
-    expect(renewsOnTake(record, [{ at: 1000, by: self }])).toBe(true)
-    // A replacement made after the removal is the secret's time.
-    const replaced = {
-      ...record,
-      replacing: { old: secret, at: 2000, by: self, sig: 'sig' },
-    }
-    expect(renewsOnTake(replaced, [{ at: 1500, by: self }])).toBe(false)
+  const stolen = fakeSigner('cards:stolen').id
+  const old = fakeSigner('cards:old').id
+
+  it('knows the removals every device on its way had heard of', () => {
+    // Straight from the device that made it: what that letter's log said.
+    expect(knowsOnTake(record, [old, stolen])).toEqual({
+      secret,
+      removed: [old, stolen].sort(),
+    })
+    // Passed on by a device that had heard more than the one it came from.
+    const relayed = { ...record, knows: { secret, removed: [old] } }
+    expect(knowsOnTake(relayed, [old, stolen])).toEqual({ secret, removed: [old] })
+    // What was known about a secret since replaced says nothing.
+    const replaced = { ...record, knows: { secret: 'another', removed: [] } }
+    expect(knowsOnTake(replaced, [old])).toEqual({ secret, removed: [old] })
+  })
+
+  it('is replaced on the writer when some device on its way hadn’t heard of a removal', () => {
+    // A friend paired after the stolen device's removal, on a device that hadn't heard yet:
+    // its letter was sealed to the stolen device too, whatever the clocks said.
+    const fromUnaware = knowsOnTake({ ...record, addedAt: 9_000 }, [old])
+    expect(renewsOnTake(fromUnaware, [old, stolen])).toBe(true)
+    const fromAware = knowsOnTake(record, [old, stolen])
+    expect(renewsOnTake(fromAware, [old, stolen])).toBe(false)
   })
 })
 

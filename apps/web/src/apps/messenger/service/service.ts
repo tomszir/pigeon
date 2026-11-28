@@ -76,6 +76,7 @@ import {
   sealingKeyToKeep,
   selfRoomsAt,
   startPairSession,
+  syncCounts,
   type Transport,
   untilPairDaysChange,
   utcDay,
@@ -94,6 +95,7 @@ import {
   cardOf,
   type FriendCard,
   fateOf,
+  knowsOnTake,
   MAX_WAITING_CARDS,
   readCard,
   renewsOnTake,
@@ -766,7 +768,10 @@ export async function createMessenger(deps: MessengerDeps) {
         // A friend with one device has a log with no entries yet: it still says who they are.
         return cardOf(view, devices.friendLog(view.id), await mailBook(view.id))
       },
-      take: (cards) => takeCards(cards),
+      take: (cards, from, log) => {
+        const heard = [...removalsOf(log).keys()]
+        return takeCards(cards.map((card) => ({ from, heard, card })))
+      },
     },
   })
   /** The friendship a friend record holds a pair secret for, if any. */
@@ -775,28 +780,55 @@ export async function createMessenger(deps: MessengerDeps) {
   }
 
   /**
+   * A card as it came: from which of your devices, the removals that letter's device log named
+   * (whom it was sealed with that in mind), and the card itself, unread.
+   */
+  interface CardFrom {
+    readonly from: PeerId
+    readonly heard: readonly PeerId[]
+    readonly card: unknown
+  }
+  const isCardFrom = (value: unknown): value is CardFrom =>
+    typeof value === 'object' &&
+    value !== null &&
+    typeof (value as CardFrom).from === 'string' &&
+    Array.isArray((value as CardFrom).heard) &&
+    (value as CardFrom).heard.every((id) => typeof id === 'string')
+  /**
    * Cards from your other devices for friendships this device can't show yet, by incarnation:
    * kept until the log shows them, as their adds may come in a later letter.
    */
   const storedWaiting = await store.get(KEYS.waitingCards)
-  const waitingCards = new Map<string, unknown>(
+  const waitingCards = new Map<string, CardFrom>(
     typeof storedWaiting === 'object' && storedWaiting !== null && !Array.isArray(storedWaiting)
-      ? Object.entries(storedWaiting).slice(-MAX_WAITING_CARDS)
+      ? Object.entries(storedWaiting)
+          .filter((entry): entry is [string, CardFrom] => isCardFrom(entry[1]))
+          .slice(-MAX_WAITING_CARDS)
       : [],
   )
   let cardsQueue: Promise<unknown> = Promise.resolve()
-  /** Cards from another of your devices: each read on its own, taken, kept waiting or dropped. */
-  function takeCards(values: readonly unknown[]): Promise<void> {
+  /**
+   * Cards from another of your devices: each read on its own, taken, kept waiting or dropped. A
+   * card counts only while the device that sent it is still on your list as this device knows it.
+   */
+  function takeCards(items: readonly CardFrom[]): Promise<void> {
     const next = cardsQueue.then(async () => {
       let waitingChanged = false
-      for (const value of values) {
-        const card = await readCard(crypto, self, value)
-        if (card === undefined) continue
+      for (const item of items) {
+        const card = await readCard(crypto, self, item.card)
+        const counts = syncCounts(devices.own(), item.from, signer.id)
+        if (card === undefined || !counts) {
+          if (card !== undefined && waitingCards.get(card.record.inc) === item) {
+            waitingCards.delete(card.record.inc)
+            waitingChanged = true
+          }
+          continue
+        }
         const { inc } = card.record
         const fate = fateOf(card, sharedLog.view(), (id) => friend(id)?.inc)
         if (fate === 'wait') {
           if (!waitingCards.has(inc)) {
-            waitingCards.set(inc, value)
+            waitingCards.set(inc, item)
             const oldest = waitingCards.keys().next().value
             if (waitingCards.size > MAX_WAITING_CARDS && oldest !== undefined)
               waitingCards.delete(oldest)
@@ -805,7 +837,8 @@ export async function createMessenger(deps: MessengerDeps) {
           continue
         }
         if (waitingCards.delete(inc)) waitingChanged = true
-        if (fate === 'take' && !closed && !isBlocked(card.record.id)) await takeCard(card)
+        if (fate === 'take' && !closed && !isBlocked(card.record.id))
+          await takeCard(card, item.heard)
       }
       if (waitingChanged) await store.set(KEYS.waitingCards, Object.fromEntries(waitingCards))
     })
@@ -815,13 +848,16 @@ export async function createMessenger(deps: MessengerDeps) {
 
   /**
    * A friendship made on another of your devices, taken here as a link would: the friend saved
-   * with their devices, sealing keys and Lighthouses, and met. On the device that writes your
-   * list, a secret made before a removal it knows of is replaced, as the device that sent it may
-   * not have heard and sealed it to the removed one too.
+   * with their devices, sealing keys and Lighthouses, and met. `heard` is the removals the letter
+   * that brought it knew of. On the device that writes your list, a secret is replaced when it
+   * knows of a removal some device on the card's way hadn't heard of: that device may have sealed
+   * it to the removed one too.
    */
-  async function takeCard({ record, log, book }: FriendCard) {
+  async function takeCard(card: FriendCard, heard: readonly PeerId[]) {
+    const { log, book } = card
+    const record = { ...card.record, knows: knowsOnTake(card.record, heard) }
     if (friend(record.id) !== undefined) return
-    const renew = devices.isFirst() && renewsOnTake(record, removalsOf(devices.own()).values())
+    const renew = devices.isFirst() && renewsOnTake(record.knows, removalsOf(devices.own()).keys())
     await devices.loadFriend(record.id)
     await devices.takeFriend(record.id, log)
     for (const key of Object.values(book.keys))

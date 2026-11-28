@@ -77,8 +77,11 @@ export interface CardSource {
   readonly sendable: () => readonly string[]
   /** The card for `inc`, or undefined when it no longer has one. */
   readonly card: (inc: string) => Promise<Json | undefined>
-  /** Cards from another of your devices, after its entries were taken. */
-  readonly take: (cards: readonly unknown[]) => Promise<void>
+  /**
+   * Cards from another of your devices, after its entries were taken: `from` sent them, in a
+   * letter carrying `log`, its device log then.
+   */
+  readonly take: (cards: readonly unknown[], from: PeerId, log: DeviceLog) => Promise<void>
 }
 
 export interface SharedLogDeps {
@@ -396,7 +399,7 @@ export async function loadSharedLog(deps: SharedLogDeps): Promise<SharedLogKeepe
       await take(body.entries)
       // Cards after entries, so the adds that came with them show first.
       if (deps.cards !== undefined) {
-        if (body.cards.length > 0) await deps.cards.take(body.cards)
+        if (body.cards.length > 0) await deps.cards.take(body.cards, letter.from, body.log)
         if (body.holds !== undefined) await heardHolds(letter.from, body.holds)
       }
       // It holds more than it carried, perhaps for what it thought this device held: it's

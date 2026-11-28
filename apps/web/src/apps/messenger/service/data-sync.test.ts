@@ -250,6 +250,8 @@ describe('friends made on another device', () => {
     expect(there?.handle).toBe('Mika')
     expect(there?.inc).toBe(laptop.messenger.friend(id)?.inc)
     expect(there?.secret).toBe(laptop.messenger.friend(id)?.secret)
+    // It keeps what the letter that brought it had heard of: no removals.
+    expect(there?.knows).toEqual({ secret: there?.secret, removed: [] })
     // Mika never meets the phone: what it writes reaches her by mail.
     await back.messenger.send(id, 'from the phone')
     await clock.tick(LETTER_WAIT_MS)
