@@ -2,7 +2,14 @@
 // dependency. What's stored is what the MailStore interface says, and nothing about who put or
 // fetched it.
 import { DatabaseSync } from 'node:sqlite'
-import { createSqlStore, type MailStore, type SqlDatabase, type SqlValue } from '@pigeon/lighthouse'
+import {
+  createSqlPushStore,
+  createSqlStore,
+  type MailStore,
+  type PushStore,
+  type SqlDatabase,
+  type SqlValue,
+} from '@pigeon/lighthouse'
 
 /** node:sqlite as the SqlDatabase the shared store runs on. */
 export function nodeSqlDatabase(db: DatabaseSync): SqlDatabase {
@@ -25,11 +32,21 @@ export function nodeSqlDatabase(db: DatabaseSync): SqlDatabase {
   }
 }
 
-/** `path` is a file, or ':memory:' for a store that forgets on restart. */
-export function createSqliteStore(path: string): MailStore & { close(): void } {
+/**
+ * `path` is a file, or ':memory:' for a store that forgets on restart. Its push subscriptions
+ * (ADR-0068) are kept in the same file, in tables of their own.
+ */
+export function createSqliteStore(
+  path: string,
+): MailStore & { readonly push: PushStore; close(): void } {
   const db = new DatabaseSync(path)
   db.exec('PRAGMA journal_mode = WAL')
+  const sql = nodeSqlDatabase(db)
   // Each statement commits on its own here, so a crash can fall between a change and its total:
   // the total is summed afresh at each start rather than trusted.
-  return { ...createSqlStore(nodeSqlDatabase(db), { recount: true }), close: () => db.close() }
+  return {
+    ...createSqlStore(sql, { recount: true }),
+    push: createSqlPushStore(sql),
+    close: () => db.close(),
+  }
 }

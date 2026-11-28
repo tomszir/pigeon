@@ -1,0 +1,19 @@
+defect: a put of mail already held pushes its bell again
+test: apps/lighthouse src/server/push-conformance.test.ts
+expect: replies and pushes what the reference does
+
+diff --git i/packages/lighthouse/src/lighthouse/lighthouse.ts w/packages/lighthouse/src/lighthouse/lighthouse.ts
+index 2029e04..3d998ed 100644
+--- i/packages/lighthouse/src/lighthouse/lighthouse.ts
++++ w/packages/lighthouse/src/lighthouse/lighthouse.ts
+@@ -319,6 +319,10 @@ export function createLighthouse(options: LighthouseOptions): Lighthouse {
+     // stores nothing, so it isn't counted.
+     const held = await store.get(id, at)
+     if (held !== undefined) {
++      if (relay !== undefined && request.bell !== undefined) {
++        const bell = base64Decode(request.bell)
++        if (bell.ok) afterwards(() => relay.rang(request.tag, bell.value))
++      }
+       refund()
+       return { type: 'stored', id, expires: held.expires }
+     }

@@ -56,6 +56,17 @@ export interface Limits {
   readonly waitedTagsPer48: number
   /** Tags in all standing waits together: what bounds the index of waits in memory. */
   readonly maxWaitedTags: number
+  /**
+   * Push registrations (`push-add`) an address range may make in a day. Subscriptions aren't
+   * written down with an address, so registrations made are counted, in memory.
+   */
+  readonly pushAddsPerDay: number
+  /** Push registrations an IPv6 /48 may make in a day. */
+  readonly pushAddsPerDayPer48: number
+  /** Tag prints in all live push subscriptions together: what bounds the table. */
+  readonly maxPushTags: number
+  /** Pushes one subscription may be sent in a UTC day. */
+  readonly pushesPerDay: number
 }
 
 export const DEFAULT_LIMITS: Limits = {
@@ -85,6 +96,13 @@ export const DEFAULT_LIMITS: Limits = {
   waitedTagsPer48: 8192,
   // A million entries would take most of a Worker isolate's 128 MB.
   maxWaitedTags: 200_000,
+  // A device registers at two Lighthouses about once a week, and again when its list changes:
+  // a household or a carrier address behind one range has room for dozens.
+  pushAddsPerDay: 32,
+  pushAddsPerDayPer48: 128,
+  // About a thousand subscriptions of 512 tags, or several thousand of the usual hundred or so.
+  maxPushTags: 500_000,
+  pushesPerDay: 500,
 }
 
 /** What a blob costs to keep: its bytes, plus its id, tag and drop hashes and a record's room. */
@@ -173,6 +191,8 @@ export interface LimitCounter {
   refundPut(range: string, tag: string, bytes: number, now: number): void
   /** Counts a hello, list, get or drop by this range; false when it's over its limit. */
   allowRead(range: string, now: number): boolean
+  /** Counts a push registration by this range; false when it's over its limit. */
+  allowPushAdd(range: string, now: number): boolean
 }
 
 type Counts = Map<string | number, number>
@@ -239,13 +259,13 @@ export function createLimitCounter(limits: Limits): LimitCounter {
     counts.has(key) || counts.size < cap
 
   /**
-   * One count a minute per range, and per /48 for IPv6. The /48 is checked first, so one past
+   * One count a window (a minute, or a day for push registrations) per range, and per /48 for IPv6. The /48 is checked first, so one past
    * its limit adds none of its /64s to what's tracked: a single /48 can't fill maxRanges with
    * fresh /64s and lock everyone else out.
    */
-  const perMinute = (perRange: number, per48: number) => {
-    const ranges = windowed(MINUTE)
-    const wider = windowed(MINUTE)
+  const perWindow = (length: number, perRange: number, per48: number) => {
+    const ranges = windowed(length)
+    const wider = windowed(length)
     return (range: string, now: number): boolean => {
       const counts = ranges.at(now)
       const wideCounts = wider.at(now)
@@ -261,8 +281,9 @@ export function createLimitCounter(limits: Limits): LimitCounter {
   }
 
   return {
-    allowFrame: perMinute(limits.framesPerMinute, limits.framesPerMinutePer48),
-    allowRead: perMinute(limits.readsPerMinute, limits.readsPerMinutePer48),
+    allowFrame: perWindow(MINUTE, limits.framesPerMinute, limits.framesPerMinutePer48),
+    allowRead: perWindow(MINUTE, limits.readsPerMinute, limits.readsPerMinutePer48),
+    allowPushAdd: perWindow(DAY, limits.pushAddsPerDay, limits.pushAddsPerDayPer48),
     allowPut(range, tag, size, now) {
       const hour = Math.floor(now / HOUR)
       if (total.hour !== hour) total = { hour, count: 0 }
