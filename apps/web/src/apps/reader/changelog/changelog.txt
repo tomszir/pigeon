@@ -4,6 +4,11 @@
      `---'       version, newest first
 ==============================================
 
+0.8.6, 28 November 2026
+----------------------------------------------
+  * Take device lists and chats signed before
+    0.8.4 again.
+
 0.8.5, 28 November 2026
 ----------------------------------------------
   * A friend added on one of your devices now
