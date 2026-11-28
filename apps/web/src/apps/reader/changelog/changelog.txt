@@ -4,6 +4,11 @@
      `---'       version, newest first
 ==============================================
 
+0.8.10, 28 November 2026
+----------------------------------------------
+  * Let a farewell win over a friend back by
+    card (#295).
+
 0.8.9, 28 November 2026
 ----------------------------------------------
   * Cap how much one mail fetch takes from a
