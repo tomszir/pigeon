@@ -2,6 +2,7 @@
 import { defineConfig } from 'vite'
 import solid from 'vite-plugin-solid'
 import { devPort } from './ports.ts'
+import { serviceWorkerFile } from './service-worker-file.ts'
 import { siteHeaders } from './site-headers.ts'
 import { readVersion, versionFile } from './version-file.ts'
 
@@ -16,7 +17,7 @@ const commit = (process.env['WORKERS_CI_COMMIT_SHA'] ?? '').slice(0, 7)
 const turnFrom = process.env['PIGEON_TURN_FROM'] ?? 'https://pigeon.tomszir.com'
 
 export default defineConfig({
-  plugins: [solid(), versionFile()],
+  plugins: [solid(), versionFile(), serviceWorkerFile()],
   build: { target: 'es2023' },
   // A port of this checkout's own (ports.ts). Strict, so a clash fails loudly instead of moving
   // to another origin, which would be a different dev identity.

@@ -11,6 +11,9 @@ visit, and your friends would have to add
 you again.
 
 Pigeon on the Home Screen is kept for good.
+It's also the only Pigeon on an iPhone that
+can tell you mail came while it's closed:
+turn that on in Network.
 
 HOW
   1. Tap the Share button in Safari's bar

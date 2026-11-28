@@ -25,12 +25,20 @@ import type { ShellProps } from '../shell/shell/shell.tsx'
 import type { ShellApi, ShellEnv, TraySpec } from '../shell/shell/types.ts'
 import { avatarIcon } from '../ui/avatar/avatar.tsx'
 import { brandIcon, type Icon, tangoIcon } from '../ui/icons/icons.ts'
+import { MessageBox } from '../ui/message-box/message-box.tsx'
 import { BUNDLED_PAGES } from './bundled-pages.ts'
 import { createLaunchers } from './launchers.ts'
 import { createMessageBalloons, remindAboutRecoveryKey } from './message-balloons.ts'
 import type { MessengerHost } from './messenger-host.ts'
 import { createMessengerWindows } from './messenger-windows.tsx'
 import { OFFICIAL_LIGHTHOUSES } from './official-lighthouses.ts'
+
+/** What turning push on tells, and to whom (ADR-0068, What each party learns). */
+export const PUSH_ON_TEXT = [
+  'Pigeon can tell you when mail comes while it’s closed, on this device only.',
+  'Your browser’s push service (Apple, Google, Mozilla or Microsoft) learns when this device gets a message or a friend request, and how often, against your account with them. Never what was written, who wrote, or in which chat. Two of your Lighthouses keep this device’s push address and its mail tags for the next 14 days.',
+  'Your browser asks next whether Pigeon may show notifications.',
+] as const
 
 export interface Programs extends ShellProps {
   readonly openReadme: () => void
@@ -85,8 +93,40 @@ export function createPrograms(
               : host.messenger()?.settings().hearAtOnce !== false
           }
           onHearAtOnce={(on) => void host.messenger()?.setHearAtOnce(on)}
+          push={host.messenger()?.push}
+          onPushOn={openPushOn}
+          onHomeScreen={() => openHomeScreen()}
           onClose={window.close}
         />
+      ),
+    })
+
+  // Turning push on: what it tells, then the browser asks. Turn On asks straight from the tap.
+  const openPushOn = () =>
+    api.open('push-on', {
+      title: 'Notify While Closed',
+      icon: tangoIcon('network-workgroup', 16),
+      bounds: { x: 300, y: 160, width: 440, height: 300 },
+      controls: { minimize: false },
+      content: (window) => (
+        <MessageBox
+          kind="information"
+          buttons={[
+            {
+              label: 'Turn On',
+              isDefault: true,
+              onClick: () => {
+                void host.messenger()?.push?.turnOn()
+                window.close()
+              },
+            },
+            { label: 'Cancel', onClick: window.close },
+          ]}
+        >
+          <p>{PUSH_ON_TEXT[0]}</p>
+          <p>{PUSH_ON_TEXT[1]}</p>
+          <p>{PUSH_ON_TEXT[2]}</p>
+        </MessageBox>
       ),
     })
 

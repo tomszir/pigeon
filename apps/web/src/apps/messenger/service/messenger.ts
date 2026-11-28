@@ -21,6 +21,7 @@ import type {
   Signer,
 } from '@pigeon/core'
 import type { Accessor } from 'solid-js'
+import type { PushSupport } from '../../../platform/push/push.ts'
 import type { DeviceStatus, DeviceView } from './devices.ts'
 import type {
   AskResult,
@@ -31,6 +32,7 @@ import type {
   SentAsk,
 } from './invite-links.ts'
 import type { MessageRoute } from './letters.ts'
+import type { PushState } from './push-state.ts'
 import type {
   BlockedRecord,
   FriendRecord,
@@ -375,6 +377,20 @@ export interface MessengerConnection {
   setHearAtOnce: (on: boolean) => Promise<void>
   /** How many signaling relays are reachable now, where the transport can tell. */
   relays: () => { readonly reachable: number; readonly total: number } | undefined
+  /** Push while Pigeon is closed (ADR-0068); undefined where it isn't offered. */
+  push: MessengerPush | undefined
+}
+
+/** Push while Pigeon is closed: this device's switch, off unless turned on. */
+export interface MessengerPush {
+  state: () => PushState
+  /** Whether this browser can: `install` on an iPhone outside the Home Screen app. */
+  support: () => PushSupport
+  /** Asks the browser, so call it straight from the tap. */
+  turnOn: () => Promise<void>
+  turnOff: () => Promise<void>
+  /** Show Names: whether a notification may say who wrote. */
+  setNames: (on: boolean) => Promise<void>
 }
 
 /** Your data: taking it out, bringing it back, and leaving Pigeon. */

@@ -20,10 +20,12 @@ import {
   type LighthouseReply,
   type LogHead,
   MAX_MAIL_MS,
+  MAX_PUSH_TAGS,
   type MailKind,
   mailTag,
   openMail,
   type PeerId,
+  PUSH_PRINT,
   type Ring,
   type SealCrypto,
   type Sealer,
@@ -42,6 +44,8 @@ export type { Recipient, TagScheme } from './outbox.ts'
 const DAY = 24 * 60 * 60 * 1000
 /** How long a letter waits for its receipts before it's put again. */
 export const RESEND_AFTER_MS = 3 * DAY
+/** How many days ahead a push registration names tags for (ADR-0068). */
+export const PUSH_DAYS_AHEAD = 14
 /** How far back a fetch looks, at most: no mail is kept longer. */
 const LOOK_BACK_DAYS = 30
 /**
@@ -192,6 +196,13 @@ export interface Mailbox {
   waitingOn(): Promise<readonly Recipient[]>
   /** Stops waiting on `identity`'s receipts: they heard some other way. */
   forget(identity: PeerId): Promise<void>
+  /**
+   * The prints of the tags a bell for this device can come under (ADR-0068, Registration), from
+   * yesterday to 14 days after `at`: the tags of `sources` that take letters or invites, from
+   * anyone but yourself, since your own devices' mail never rings. Invites' first, then the rest
+   * in the order given, as waits keep them, MAX_PUSH_TAGS at most.
+   */
+  tagsAhead(sources: readonly Source[], at: number): Promise<string[]>
 }
 
 const isMalformed = (reply: LighthouseReply) =>
@@ -679,6 +690,28 @@ export function createMailbox(deps: MailboxDeps): Mailbox {
         return completed
       }),
 
+    async tagsAhead(sources, at) {
+      const ringing = sources.filter(
+        (source) =>
+          source.sender !== deps.self &&
+          source.kinds.some((kind) => kind === 'letter' || kind === 'invite'),
+      )
+      const ordered = [
+        ...ringing.filter((source) => source.sender === undefined),
+        ...ringing.filter((source) => source.sender !== undefined),
+      ]
+      const dates = Array.from({ length: PUSH_DAYS_AHEAD + 2 }, (_, i) =>
+        utcDate(at + (i - 1) * DAY),
+      )
+      const prints = new Set<string>()
+      for (const source of ordered)
+        for (const date of dates) {
+          if (prints.size >= MAX_PUSH_TAGS) return [...prints]
+          const tag = await tagFor(crypto, source.tags, source.secret, deps.self, date)
+          if (tag !== undefined) prints.add(tag.slice(0, PUSH_PRINT))
+        }
+      return [...prints]
+    },
     async waitingOn() {
       const letters = await outbox.read()
       const byIdentity = new Map<PeerId, Recipient>()

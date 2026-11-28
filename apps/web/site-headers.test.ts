@@ -18,6 +18,10 @@ describe('the site headers', () => {
     expect(policy.get('form-action')).toEqual(["'none'"])
   })
 
+  it('run workers only from the site itself: the service worker for push', () => {
+    expect(policy.get('worker-src')).toEqual(["'self'"])
+  })
+
   it('keep Pigeon out of other sites’ frames', () => {
     expect(policy.get('frame-ancestors')).toEqual(["'none'"])
     expect(headers['X-Frame-Options']).toBe('DENY')

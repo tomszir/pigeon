@@ -1,0 +1,195 @@
+// Push while Pigeon is closed (ADR-0068), end to end through a real push service: Mika turns push
+// on, closes Pigeon, and Rook writes. Rook's put carries a bell to a Lighthouse on this computer,
+// which relays it through Google's or Mozilla's push service to Mika's browser, whose service
+// worker shows that Rook wrote. Opening Pigeon then shows the message.
+//
+// It needs a browser with a real push service, so it runs only when asked:
+//   PIGEON_PUSH_E2E=chromium PIGEON_PUSH_CHROMIUM=/usr/bin/chromium pnpm exec playwright test push-closed
+//   PIGEON_PUSH_E2E=firefox pnpm exec playwright test push-closed
+// (Playwright's own Chromium has no push service; a distribution's Chromium uses Google's.)
+import { type ChildProcess, spawn } from 'node:child_process'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { type BrowserContext, chromium, expect, firefox, type Page, test } from '@playwright/test'
+
+const browserName = process.env['PIGEON_PUSH_E2E']
+const LIGHTHOUSE_PORT = 18_900 + Math.floor(Math.random() * 90)
+
+const messengerOf = (page: Page) => page.getByRole('dialog', { name: 'Pigeon', exact: true })
+
+async function openMessenger(page: Page) {
+  await page.getByRole('button', { name: 'Pigeon Messenger' }).first().dblclick()
+  return messengerOf(page)
+}
+
+async function openNetwork(page: Page, tab: 'Lighthouses' | 'Connection') {
+  await page.getByRole('button', { name: 'Network' }).first().dblclick()
+  const network = page.getByRole('dialog', { name: 'Network' })
+  await network.getByRole('tab', { name: tab }).click()
+  return network
+}
+
+async function addLighthouse(page: Page, address: string) {
+  const network = await openNetwork(page, 'Lighthouses')
+  await network.getByRole('textbox', { name: 'Address:' }).fill(address)
+  await network.getByRole('button', { name: 'Add', exact: true }).click()
+  await expect(network.getByRole('list', { name: 'Your Lighthouses' })).toContainText('Push Test')
+  await network.getByRole('button', { name: 'OK' }).click()
+}
+
+/** A Lighthouse on this computer with push on, its address once it says it. */
+async function startLighthouse(dir: string): Promise<{ process: ChildProcess; address: string }> {
+  const config = join(dir, 'lighthouse.json')
+  writeFileSync(
+    config,
+    JSON.stringify({
+      name: 'Push Test',
+      host: '127.0.0.1',
+      port: LIGHTHOUSE_PORT,
+      url: `ws://localhost:${LIGHTHOUSE_PORT}/`,
+    }),
+  )
+  const child = spawn(
+    process.execPath,
+    ['--disable-warning=ExperimentalWarning', 'src/main.ts', '--config', config],
+    { cwd: new URL('../../lighthouse/', import.meta.url).pathname },
+  )
+  const address = await new Promise<string>((resolve, reject) => {
+    let out = ''
+    child.stdout?.on('data', (chunk: Buffer) => {
+      out += chunk.toString()
+      const found = /pigeon:\/\/lighthouse\/\S+/.exec(out)
+      if (found !== null) resolve(found[0])
+    })
+    child.stderr?.on('data', (chunk: Buffer) => process.stderr.write(chunk))
+    child.on('exit', (code) => reject(new Error(`the Lighthouse exited (${code}): ${out}`)))
+  })
+  return { process: child, address }
+}
+
+/** Mika's browser: a profile kept on disk, as a push subscription needs, with a push service. */
+async function pushBrowser(dir: string, baseURL: string): Promise<BrowserContext> {
+  const viewport = { width: 1280, height: 900 }
+  if (browserName === 'firefox')
+    return firefox.launchPersistentContext(join(dir, 'firefox'), {
+      headless: true,
+      baseURL,
+      viewport,
+      firefoxUserPrefs: {
+        'dom.push.enabled': true,
+        'dom.push.connection.enabled': true,
+        'dom.push.serverURL': 'wss://push.services.mozilla.com/',
+        'permissions.default.desktop-notification': 1,
+      },
+    })
+  return chromium.launchPersistentContext(join(dir, 'chromium'), {
+    executablePath: process.env['PIGEON_PUSH_CHROMIUM'] ?? '/usr/bin/chromium',
+    headless: true,
+    args: ['--headless=new'],
+    baseURL,
+    viewport,
+    permissions: ['notifications'],
+  })
+}
+
+/** The titles of the notifications Pigeon's worker shows now. */
+async function shown(context: BrowserContext): Promise<string[]> {
+  const page = await context.newPage()
+  try {
+    // A plain file of the site, so Pigeon itself doesn't start and close any notification.
+    await page.goto('/robots.txt')
+    return await page.evaluate(async () => {
+      const registration = await navigator.serviceWorker.getRegistration('/')
+      return ((await registration?.getNotifications()) ?? []).map((shown) => shown.title)
+    })
+  } finally {
+    await page.close()
+  }
+}
+
+test.skip(browserName === undefined, 'needs a browser with a real push service: see the top')
+
+test('a closed Pigeon shows that a friend wrote, and opening it shows the message', async ({
+  browser,
+  baseURL,
+}) => {
+  test.setTimeout(420_000)
+  const dir = mkdtempSync(join(tmpdir(), 'pigeon-push-'))
+  const lighthouse = await startLighthouse(dir)
+  const mikaContext = await pushBrowser(dir, baseURL ?? '')
+  try {
+    // Rook and Mika become friends, as in letters.spec.ts.
+    const rookContext = await browser.newContext()
+    const rook = await rookContext.newPage()
+    await rook.goto('/')
+    const rookMessenger = await openMessenger(rook)
+    await rookMessenger.getByRole('textbox', { name: 'Your name:' }).fill('Rook')
+    await rookMessenger.getByRole('button', { name: 'OK' }).click()
+    await rook
+      .getByRole('dialog', { name: 'Make a Recovery Key' })
+      .getByRole('button', { name: 'Later' })
+      .click()
+    await rookMessenger.getByRole('button', { name: 'Add a Friend' }).click()
+    const addFriend = rook.getByRole('dialog', { name: 'Add a Friend' })
+    await addFriend.getByRole('tab', { name: 'Quick code' }).click()
+    const invite =
+      (await addFriend.locator('[data-invite-link]').getAttribute('data-invite-link')) ?? ''
+    const mika = await mikaContext.newPage()
+    await mika.goto(invite.slice(invite.indexOf('/#') + 1))
+    const add = mika.getByRole('dialog', { name: 'Add a Friend' })
+    await add.getByRole('textbox', { name: 'Your name:' }).fill('Mika')
+    await add.getByRole('button', { name: 'OK' }).click()
+    await add.getByRole('button', { name: 'Ask to be friends' }).click()
+    await addFriend.getByRole('button', { name: 'Add', exact: true }).click()
+    await expect(mika.getByRole('dialog', { name: 'Rook - Conversation' })).toContainText(
+      'became friends',
+    )
+    const chat = rook.getByRole('dialog', { name: 'Mika - Conversation' })
+    await expect(chat).toBeVisible()
+
+    // Both put the Lighthouse on this computer on their lists: Rook may leave Mika's mail at
+    // one he chose himself.
+    await addLighthouse(rook, lighthouse.address)
+    await addLighthouse(mika, lighthouse.address)
+
+    // Mika turns push on. The next look registers it, and starting Pigeon again looks at once.
+    const network = await openNetwork(mika, 'Connection')
+    await network.getByText('Notify me while Pigeon is closed').click()
+    await mika
+      .getByRole('dialog', { name: 'Notify While Closed' })
+      .getByRole('button', { name: 'Turn On' })
+      .click()
+    await expect(network).toContainText(/Turning on|On, at/, { timeout: 60_000 })
+    await mika.reload()
+    const again = await openNetwork(mika, 'Connection')
+    await expect(again).toContainText('On, at', { timeout: 90_000 })
+    // Long enough for each to hear the other's sealing key and Lighthouses.
+    await rook.waitForTimeout(8000)
+
+    // Mika closes Pigeon; her browser stays open, as a phone's does. Rook writes.
+    await mika.close()
+    await chat.getByRole('textbox', { name: 'Message to Mika' }).fill('dinner at eight?')
+    await chat.getByRole('button', { name: 'Send', exact: true }).click()
+    await expect(chat).toContainText('Mailed.', { timeout: 60_000 })
+
+    // The push service brings the bell; the worker says who wrote, never what.
+    await expect
+      .poll(() => shown(mikaContext), { timeout: 120_000, intervals: [3000] })
+      .toEqual(['Rook wrote'])
+
+    // Opening Pigeon shows the message.
+    const back = await mikaContext.newPage()
+    await back.goto('/')
+    const mikaMessenger = await openMessenger(back)
+    await expect(mikaMessenger.getByRole('button', { name: /Rook/ })).toContainText(
+      'dinner at eight?',
+      { timeout: 60_000 },
+    )
+    await rookContext.close()
+  } finally {
+    await mikaContext.close()
+    lighthouse.process.kill()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

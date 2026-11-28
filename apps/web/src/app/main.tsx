@@ -8,6 +8,7 @@ import '../ui/tokens.css'
 import type { Messenger } from '../apps/messenger/service/messenger.ts'
 import { copyText } from '../platform/clipboard/browser-clipboard.ts'
 import { browserClock } from '../platform/clock/browser-clock.ts'
+import { createBrowserPush } from '../platform/push/browser-push.ts'
 import { createBrowserStore } from '../platform/storage/browser-storage.ts'
 import type { Store } from '../platform/storage/storage.ts'
 import { browserTabLock } from '../platform/tab-lock/tab-lock.ts'
@@ -233,6 +234,8 @@ render(() => {
   const cantStart = (error: unknown) => {
     const details = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
     const forget = async () => {
+      // The push subscription goes too: its endpoint answers 410 at every Lighthouse.
+      await createBrowserPush().unsubscribe()
       await storage?.store.clear()
       location.reload()
     }
@@ -280,6 +283,7 @@ render(() => {
   }
   const forgetAndLink = async (opened: NonNullable<typeof storage>, target?: Invite) => {
     await stopMessenger()
+    await createBrowserPush().unsubscribe()
     await opened.store.clear()
     const join =
       target === undefined

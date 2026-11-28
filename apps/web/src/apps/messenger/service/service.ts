@@ -93,6 +93,7 @@ import {
 import { batch, createSignal } from 'solid-js'
 import { createStore, produce } from 'solid-js/store'
 import type { Clock } from '../../../platform/clock/clock.ts'
+import type { PushDevice, PushKey } from '../../../platform/push/push.ts'
 import type { Store } from '../../../platform/storage/storage.ts'
 import type { Wake } from '../../../platform/wake/wake.ts'
 import type { ChatState, Page } from './chat-sync.ts'
@@ -127,6 +128,8 @@ import type {
   Note,
   OpenedInvite,
 } from './messenger.ts'
+import { createPush, type Push } from './push.ts'
+import { PUSH_TABLE, type PushTable } from './push-table.ts'
 import { createRecipients } from './recipients.ts'
 import {
   begin,
@@ -207,6 +210,17 @@ export interface MessengerDeps {
    * `seal`, no mail goes through Lighthouses and goodbyes wait to be said in person.
    */
   readonly lighthouseClient?: ((address: LighthouseAddress) => LighthouseClient) | undefined
+  /**
+   * Push while Pigeon is closed (ADR-0068): the browser's push, and the push key it signs VAPID
+   * tokens with. Without it, or without mail, push isn't offered.
+   */
+  readonly push?:
+    | {
+        readonly device: PushDevice
+        readonly newKey: () => Promise<PushKey>
+        readonly sign: (key: PushKey, endpoint: string, now: number) => Promise<string[]>
+      }
+    | undefined
 }
 
 const DEFAULT_PROFILE: Profile = { handle: '', status: 'online', message: '' }
@@ -429,12 +443,56 @@ export async function createMessenger(deps: MessengerDeps) {
               ? []
               : ((await recipient(id, friendMailSecret(id)))?.lighthouses ?? []),
           listOf: (letter) => listNow(letter),
-          onRead: (lighthouse, looked) => mailWaits.looked(lighthouse, looked),
+          onRead: (lighthouse, looked) => {
+            mailWaits.looked(lighthouse, looked)
+            if (looked.complete) readToEnd.push(lighthouse)
+          },
           onReceipt: (sender, id) => void letters?.receipted(sender, id).catch(() => undefined),
           onStored: (to, id, where) => void letters?.stored(to, id, where).catch(() => undefined),
         })
   /** Messages left at friends' Lighthouses while they're away, once friends are loaded. */
   let letters: Letters | undefined
+  /** This look's Lighthouses that it read to the end: push registers only at those. */
+  let readToEnd: LighthouseAddress[] = []
+  /** Push while Pigeon is closed, where the browser has it and mail goes through Lighthouses. */
+  const push: Push | undefined =
+    deps.push === undefined || mailbox === undefined
+      ? undefined
+      : createPush({
+          store,
+          device: deps.push.device,
+          crypto,
+          now: clock.now,
+          random: deps.random,
+          client: (address) => lighthouseClient(address),
+          lighthouses: () => lighthouses(),
+          allowed: () => !settings().relayOnly,
+          newKey: deps.push.newKey,
+          sign: deps.push.sign,
+          onChange: () => void writePushTable().catch(() => undefined),
+        })
+
+  /**
+   * The worker's table (push-table.ts): each friend's chat, the name shown and their devices,
+   * rewritten as they change. None while push is off.
+   */
+  async function writePushTable(): Promise<void> {
+    if (push === undefined || closed) return
+    const state = push.state()
+    if (state.phase === 'off') {
+      await store.delete(PUSH_TABLE)
+      return
+    }
+    const table: PushTable = {
+      v: 1,
+      to: self,
+      names: state.names,
+      spaces: friendList()
+        .filter((view) => view.removedYouAt === undefined)
+        .map((view) => ({ id: view.log.id, name: view.name, devices: [...theirDevices(view.id)] })),
+    }
+    await store.set(PUSH_TABLE, table)
+  }
 
   /** Invite links through Lighthouses, once friends are loaded. */
   let inviteLinks: InviteLinks | undefined
@@ -561,6 +619,7 @@ export async function createMessenger(deps: MessengerDeps) {
     lighthousesChangedAt = changedAt
     setLighthousesSignal(unique)
     mailWaits.retain(unique)
+    void push?.retain(unique).catch(() => undefined)
     await store.set(KEYS.lighthouses, unique)
     await store.set(KEYS.lighthousesChangedAt, changedAt)
     spaces.announce()
@@ -626,9 +685,18 @@ export async function createMessenger(deps: MessengerDeps) {
     // Invite cards that didn't reach a Lighthouse last time are put there again, as mail is.
     await inviteLinks?.catchUp().catch(() => undefined)
     const all = [...sources, ...(inviteLinks?.sources() ?? [])]
+    readToEnd = []
     const heard = await mailWaits.look((count) =>
       mailbox.fetch(lighthouses(), all, count.take(takeLetter), lookAt, count.answered),
     )
+    // Registered or renewed where this look read to the end, and the worker's table rewritten.
+    if (push !== undefined) {
+      const complete = readToEnd
+      void push
+        .looked(complete, () => mailbox.tagsAhead(all, clock.now()))
+        .then(writePushTable)
+        .catch(() => undefined)
+    }
     // Old secrets with no replacement under way yet, now that any proposal waiting for this
     // device has been taken.
     await replaceOldSecrets()
@@ -2546,6 +2614,8 @@ export async function createMessenger(deps: MessengerDeps) {
     setSettings({ ...settings(), relayOnly })
     await store.set(KEYS.settings, settings())
     if (relayOnly) mailWaits.stop()
+    // Registering names this device to its Lighthouses: off while you go through the relay.
+    if (relayOnly) void push?.turnOff().catch(() => undefined)
     // A connection open to a Lighthouse relay-only now refuses closes, so it isn't kept up.
     for (const [key, address] of clientAddresses)
       if (!mayReach(address)) lighthouseClients.get(key)?.close()
@@ -2593,6 +2663,11 @@ export async function createMessenger(deps: MessengerDeps) {
     }
   }
 
+  // What the worker did while Pigeon was closed, before the first look registers anything.
+  void push
+    ?.start()
+    .then(writePushTable)
+    .catch(() => undefined)
   mailSchedule.run()
 
   // Rooms are renamed each UTC day, with both joined around midnight.
@@ -2699,7 +2774,12 @@ export async function createMessenger(deps: MessengerDeps) {
      * `loadLetters` when the chat opens.
      */
     messageRoute: (id: PeerId, entry: LogEntry) => letters?.route(id, entry),
-    loadLetters: (id: PeerId) => letters?.load(id) ?? Promise.resolve(),
+    loadLetters: (id: PeerId) => {
+      // The chat is open: its notifications have done their job.
+      const chat = friend(id)?.log.id
+      if (chat !== undefined) void deps.push?.device.closeNotifications(chat)
+      return letters?.load(id) ?? Promise.resolve()
+    },
     /** Invite links this device made, with who asked through each. */
     inviteLinks: () => inviteLinks?.links() ?? [],
     /** Invite links your other devices made. */
@@ -2933,6 +3013,17 @@ export async function createMessenger(deps: MessengerDeps) {
     /** Turns relay-only connections on or off, and reconnects everything to match. */
     setRelayOnly: dataSync.setRelayOnly,
     setHearAtOnce,
+    /** Push while Pigeon is closed, where the browser has it: the Network switch. */
+    push:
+      push === undefined
+        ? undefined
+        : {
+            state: push.state,
+            support: push.support,
+            turnOn: push.turnOn,
+            turnOff: push.turnOff,
+            setNames: push.setNames,
+          },
     /**
      * Work in flight that a reload would cut short or repeat: a chat saved to storage a moment
      * ago and not yet written, and a letter being sealed and put. What else is going on survives
