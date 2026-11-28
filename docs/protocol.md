@@ -740,7 +740,8 @@ A secret that may be known beyond the devices that should hold it is replaced wi
 
 - Removing a friend deletes them and your chat from this browser and sends `unfriend` in your pair room.
 - If they're offline:
-  - The id (and pair secret) waits in `farewells`, and a session of its own sends it the next time they're there.
+  - The id (and pair secret) waits in `farewells` with the friendship's incarnation, and a session of its own sends it the next time they're there.
+  - A farewell still owed for a friendship the shared log hasn't ended writes its `tomb` at start and before any friend card is taken, so no card brings that friend back on any of your devices ([0067](decisions/0067-shared-spaces-for-groups-and-pair-chats.md), #295). Pairing again is a new incarnation.
   - It's also left as a `farewell` letter sealed to their devices still on their list, at their Lighthouses (the official ones if they never said). Their Pigeon takes it at its next fetch, only from a device on your list. Its receipt ends the wait as meeting them would.
 - Their Pigeon keeps the chat read-only, marks them "removed you" and stops its session. Removing them too deletes it.
 - Pairing again makes you friends once more.

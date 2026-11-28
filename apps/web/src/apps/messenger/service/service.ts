@@ -58,14 +58,12 @@ import {
   openInvite,
   PAIR_SECRET_BYTES,
   type PairEvent,
-  type PairRoomSpec,
   type PairSession,
   type Pake,
   type PeerId,
   type ProfileChange,
   pairRoom,
   pairRoomOn,
-  pairRoomsAt,
   type ReadMark,
   type Rekey,
   type Result,
@@ -148,8 +146,10 @@ import {
   settle,
   winner,
 } from './rekeys.ts'
+import { createRoomPlaces } from './rooms.ts'
 import { type LighthousesChange, readSelfNews, selfNewsBody } from './self-mail.ts'
 import { loadSharedLog, SYNC_WAIT_MS } from './shared-log.ts'
+import { createSpaces, type PairSpace, pairRooms } from './spaces.ts'
 import {
   bundleFriends,
   type FarewellRecord,
@@ -170,9 +170,8 @@ import {
 } from './stored.ts'
 import { createYourData } from './your-data.ts'
 
-/** How long a "typing" lasts without a refresh, and how often the sender refreshes it. */
+/** How long a "typing" lasts without a refresh (spaces.ts says how often it's refreshed). */
 export const TYPING_EXPIRES_MS = 6000
-export const TYPING_REFRESH_MS = 3000
 
 export interface MessengerDeps {
   readonly crypto: Crypto
@@ -224,9 +223,6 @@ export const inviteLink = (base: string, code: LiveCode, fingerprint: string): s
 
 /** How far ahead of this device's clock another of yours may stamp a name. */
 export const PROFILE_CLOCK_SLACK_MS = 24 * 60 * 60 * 1000
-
-/** How long before a room that couldn't be joined is tried again. */
-const ROOM_RETRY_MS = 5_000
 
 /** How long a link code is shown before it lapses. */
 export const LINK_LIFETIME_MS = 10 * 60 * 1000
@@ -567,7 +563,7 @@ export async function createMessenger(deps: MessengerDeps) {
     mailWaits.retain(unique)
     await store.set(KEYS.lighthouses, unique)
     await store.set(KEYS.lighthousesChangedAt, changedAt)
-    for (const session of sessions.values()) session.announce()
+    spaces.announce()
     selfSession?.announce()
     // Each open link's card names where requests go now.
     void inviteLinks?.refresh().catch(() => undefined)
@@ -674,9 +670,28 @@ export async function createMessenger(deps: MessengerDeps) {
   const [state, setState] = createStore<FriendStore>({
     friends: {},
   })
-  const sessions = new Map<PeerId, PairSession>()
+  /** Which rooms each session is in: space sessions, farewells and the self room. */
+  const rooms = createRoomPlaces({ transport, clock, closed: () => closed })
+  /** Every chat's space session: pair chats, read from their friend records. */
+  const spaces = createSpaces({
+    crypto,
+    now: clock.now,
+    rooms,
+    options: (space) => ({
+      ...deviceOptions(space.key),
+      ...mailOptions,
+      crypto,
+      signer,
+      handle: () => profile().handle,
+      presence: () => ({ status: profile().status, message: profile().message }),
+      now: clock.now,
+      random: deps.random,
+    }),
+    onEvent: (id, event) =>
+      (handlers[event.type] as (id: PeerId, event: PairEvent) => void)(id, event),
+    wrote: (id) => letters?.wrote(id),
+  })
   const typingGeneration = new Map<PeerId, number>()
-  const lastTypingSent = new Map<PeerId, number>()
 
   const friendList = (): readonly FriendView[] =>
     Object.values(state.friends).sort((a, b) => a.addedAt - b.addedAt)
@@ -831,8 +846,6 @@ export async function createMessenger(deps: MessengerDeps) {
       if (view.ended.has(inc) && friend(id) === undefined) await forgetChat(id)
   }
 
-  /** Entries a history page is bringing in right now: not news, so nobody is told of them. */
-  const paged = new Set<string>()
   /**
    * Another of your devices' chats: a later read mark is taken, so what was read there is read
    * here, then its pages go into the chats of the friendships they name, if this device holds
@@ -859,18 +872,9 @@ export async function createMessenger(deps: MessengerDeps) {
     }
     if (marked) await saveFriends()
     const ended = sharedLog.view().ended
-    for (const page of pages) {
-      const id = byInc.get(page.inc)
-      const session = id === undefined ? undefined : sessions.get(id)
-      if (session === undefined || ended.has(page.inc)) continue
-      const keys = page.entries.map(entryKey)
-      for (const key of keys) paged.add(key)
-      try {
-        await session.takeEntries(page.entries)
-      } finally {
-        for (const key of keys) paged.delete(key)
-      }
-    }
+    // Pages name the space they're of by its id, the friendship's incarnation.
+    for (const page of pages)
+      if (!ended.has(page.inc)) await spaces.takePage(page.inc, page.entries)
   }
   /**
    * What your devices decided on requests through this device's links, carried out here, the
@@ -935,6 +939,9 @@ export async function createMessenger(deps: MessengerDeps) {
    */
   function takeCards(items: readonly CardFrom[]): Promise<void> {
     const next = cardsQueue.then(async () => {
+      // A farewell owed for a friendship the log hasn't ended is written first, so a card for it
+      // finds it ended and is dropped (#295).
+      await tombFarewells()
       let waitingChanged = false
       for (const item of items) {
         const card = await readCard(crypto, self, item.card)
@@ -1020,68 +1027,6 @@ export async function createMessenger(deps: MessengerDeps) {
     farewellsSaid = []
   }
 
-  // Where each friend is met: the pair secret's rooms.
-  const places = new Map<PairSession, () => Promise<readonly PairRoomSpec[]>>()
-  const syncing = new Map<PairSession, Promise<void>>()
-  /**
-   * Which session is in each room. A room is joined once: the transport refuses a second join,
-   * so a session that wants a room another holds (a farewell and a friendship back on one
-   * secret, say) goes without it until that one leaves.
-   */
-  const holders = new Map<RoomName, PairSession>()
-  /** Joins the rooms `session` should be in now and leaves the rest, one change at a time. */
-  function syncRooms(session: PairSession): Promise<void> {
-    const place = places.get(session)
-    if (place === undefined) return Promise.resolve()
-    let retry = false
-    const next = (syncing.get(session) ?? Promise.resolve()).then(async () => {
-      const wanted = await place()
-      const have = session.rooms()
-      // New rooms first, so a friend moving between them is never dropped.
-      for (const spec of wanted) {
-        if (have.includes(spec.name) || holders.has(spec.name)) continue
-        // Taken before the join's await, so a second spec of the same name waits its turn.
-        holders.set(spec.name, session)
-        try {
-          session.addRoom(
-            await transport.join(
-              spec.name,
-              spec.password === undefined ? {} : { password: spec.password },
-            ),
-          )
-        } catch {
-          // Tried again shortly (the room's last holder may still be leaving it): one room that
-          // fails never stops the rest, or a start.
-          holders.delete(spec.name)
-          retry = true
-        }
-      }
-      const names = new Set<RoomName>(wanted.map((spec) => spec.name))
-      for (const name of have)
-        if (!names.has(name)) {
-          await session.removeRoom(name)
-          if (holders.get(name) === session) holders.delete(name)
-        }
-    })
-    syncing.set(
-      session,
-      next.catch(() => undefined),
-    )
-    void next
-      .then(async () => {
-        if (!retry) return
-        await clock.sleep(ROOM_RETRY_MS)
-        if (!closed && places.has(session)) await syncRooms(session)
-      })
-      .catch(() => undefined)
-    return next
-  }
-  const forget = (session: PairSession) => {
-    places.delete(session)
-    syncing.delete(session)
-    for (const [name, holder] of holders) if (holder === session) holders.delete(name)
-  }
-
   const handlers: {
     [T in PairEvent['type']]: (id: PeerId, event: Extract<PairEvent, { type: T }>) => void
   } = {
@@ -1131,10 +1076,7 @@ export async function createMessenger(deps: MessengerDeps) {
     unfriended: (id) => {
       setState('friends', id, { removedYouAt: clock.now(), online: false, typing: false })
       void saveFriends()
-      const session = sessions.get(id)
-      sessions.delete(id)
-      if (session !== undefined) forget(session)
-      void session?.close()
+      void spaces.stop(id)
       const view = friend(id)
       if (view !== undefined) events.onUnfriended?.(view)
     },
@@ -1153,7 +1095,7 @@ export async function createMessenger(deps: MessengerDeps) {
         (entry) =>
           !devices.isMine(entry.author) &&
           !seen.has(entryKey(entry)) &&
-          !paged.has(entryKey(entry)) &&
+          !spaces.paged(entry) &&
           (read === undefined || compareMarks(entry, read) > 0),
       )
       batch(() => {
@@ -1240,8 +1182,7 @@ export async function createMessenger(deps: MessengerDeps) {
       begun: next.begun,
     })
     await saveFriends()
-    const session = sessions.get(id)
-    if (session !== undefined) await syncRooms(session)
+    await spaces.sync(id)
   }
 
   /**
@@ -1340,7 +1281,7 @@ export async function createMessenger(deps: MessengerDeps) {
         // A self secret from before may have been seen while a device was linked; one replaced
         // after a removal was sealed, and the list already says who's yours.
         if (step.changed && kept.sealed !== true) await askToCheckDevices()
-        if (selfSession !== undefined) await syncRooms(selfSession)
+        if (selfSession !== undefined) await rooms.sync(selfSession)
       }
       if (!step.changed && step.answer) await tellSelfWinner(next, step.under ?? [])
       return true
@@ -1484,7 +1425,7 @@ export async function createMessenger(deps: MessengerDeps) {
       const next = heardFrom(kept, device, clock.now())
       if (next === undefined) return
       await devices.setSelfSecretState(next)
-      if (selfSession !== undefined) await syncRooms(selfSession)
+      if (selfSession !== undefined) await rooms.sync(selfSession)
     })
   }
 
@@ -1548,14 +1489,14 @@ export async function createMessenger(deps: MessengerDeps) {
       // No other device of yours left: a new one kept here is enough.
       if (theirDevices(self).length === 0) {
         await devices.setSelfSecretState({ secret: newSecret(), sealed: true })
-        if (selfSession !== undefined) await syncRooms(selfSession)
+        if (selfSession !== undefined) await rooms.sync(selfSession)
         return
       }
       if ((await selfRecipient(undefined, mailSecret(kept))) === undefined) return
       const { next } = await begin(crypto, signer, kept, newSecret(), clock.now())
       if (!(await tellSelfWinner(next, [kept.secret]))) return
       await devices.setSelfSecretState(next)
-      if (selfSession !== undefined) await syncRooms(selfSession)
+      if (selfSession !== undefined) await rooms.sync(selfSession)
       return
     }
     const gone = proposerGone(kept, countsForSelf)
@@ -1569,7 +1510,7 @@ export async function createMessenger(deps: MessengerDeps) {
     if (theirDevices(self).length === 0) {
       await devices.setSelfSecretState({ secret: newSecret(), sealed: true })
       await askToCheckDevices()
-      if (selfSession !== undefined) await syncRooms(selfSession)
+      if (selfSession !== undefined) await rooms.sync(selfSession)
       return
     }
     const old = kept.replacing?.old ?? kept.secret
@@ -1578,7 +1519,7 @@ export async function createMessenger(deps: MessengerDeps) {
     if (!(await tellSelfWinner(next, [heldBefore(kept)]))) return
     await devices.setSelfSecretState(next)
     await askToCheckDevices()
-    if (selfSession !== undefined) await syncRooms(selfSession)
+    if (selfSession !== undefined) await rooms.sync(selfSession)
   }
 
   /**
@@ -1633,43 +1574,34 @@ export async function createMessenger(deps: MessengerDeps) {
     },
   })
 
+  /**
+   * A friend's chat as a space, read from their record as it's stored: their id, the
+   * friendship's incarnation, the chat's id and log, and the pair secret's rooms.
+   */
+  function pairSpaceOf(view: FriendView): PairSpace {
+    const id = view.id
+    return {
+      kind: 'pair',
+      key: id,
+      id: () => state.friends[id]?.inc,
+      chat: view.log.id,
+      log: view.log,
+      secrets: () => {
+        const current = state.friends[id]
+        const kept = current === undefined ? undefined : secretState(current)
+        return kept === undefined ? [] : roomSecrets(kept)
+      },
+    }
+  }
+
   async function startSession(id: PeerId) {
-    if (sessions.has(id) || profile().handle === '') return
+    if (spaces.has(id) || profile().handle === '') return
     const view = friend(id)
     if (view === undefined || view.removedYouAt !== undefined) return
     await devices.loadFriend(id)
-    if (sessions.has(id)) return
+    if (spaces.has(id)) return
     setState('friends', id, 'devices', devices.friendDeviceCount(id))
-    const session = startPairSession({
-      ...deviceOptions(id),
-      ...mailOptions,
-      crypto,
-      signer,
-      friend: id,
-      chat: view.log.id,
-      rooms: [],
-      handle: () => profile().handle,
-      presence: () => ({ status: profile().status, message: profile().message }),
-      log: view.log,
-      now: clock.now,
-      random: deps.random,
-      onEvent: (event) =>
-        (handlers[event.type] as (id: PeerId, event: PairEvent) => void)(id, event),
-    })
-    sessions.set(id, session)
-    places.set(session, async () => {
-      const current = state.friends[id]
-      const kept = current === undefined ? undefined : secretState(current)
-      if (kept === undefined) return []
-      const now = clock.now()
-      // While a secret from before is replaced, its rooms too, until the friend is seen with
-      // the new one.
-      const rooms = await Promise.all(
-        roomSecrets(kept).map((secret) => pairRoomsAt(crypto, secret, now)),
-      )
-      return rooms.flat()
-    })
-    await syncRooms(session)
+    await spaces.start(pairSpaceOf(view))
   }
 
   /**
@@ -1687,14 +1619,13 @@ export async function createMessenger(deps: MessengerDeps) {
    * their recovery, moves to the new secret's rooms and takes their new devices.
    */
   async function meet(id: PeerId) {
-    const session = sessions.get(id)
-    if (session === undefined) {
+    if (!spaces.has(id)) {
       await startSession(id)
       return
     }
     setState('friends', id, 'devices', devices.friendDeviceCount(id))
-    session.recheck()
-    await syncRooms(session)
+    spaces.recheck(id)
+    await spaces.sync(id)
   }
 
   async function addFriend(record: FriendRecord, log?: ChatLog) {
@@ -1970,6 +1901,21 @@ export async function createMessenger(deps: MessengerDeps) {
     if (ops.length > 0) await sharedLog.write(ops).catch(() => undefined)
   }
 
+  /**
+   * Farewell wins (0067, #295): a farewell this device still owes, for a friendship the shared
+   * log hasn't ended, writes the tomb. Tombs are final, so a card for that friendship, here or on
+   * another device of yours, never brings the friend back; pairing again is a new friendship.
+   * Checked at every start and before cards are taken, as the tomb may not have been written
+   * (this device read as removed, say) or may not have arrived.
+   */
+  async function tombFarewells() {
+    const ended = sharedLog.view().ended
+    const ops: SharedOp[] = farewells().flatMap(({ id, inc }) =>
+      inc === undefined || ended.has(inc) ? [] : [{ kind: 'tomb', friend: id, inc }],
+    )
+    if (ops.length > 0) await sharedLog.write(ops).catch(() => undefined)
+  }
+
   /** A friend through an invite link, either way round: saved with all a link says of them. */
   async function befriendByLink(found: LinkFriend) {
     const view = await addFriend({
@@ -2001,16 +1947,11 @@ export async function createMessenger(deps: MessengerDeps) {
       sleep: clock.sleep,
       stopped: () => closed,
       chat: (id) => friend(id)?.log,
-      connected: (id) => sessions.get(id)?.online() === true,
+      connected: spaces.online,
       // Nobody to write to once they've removed you.
       recipient: async (id) =>
         friend(id)?.removedYouAt === undefined ? recipient(id, friendMailSecret(id)) : undefined,
-      takeEntries: async (id, entries) => {
-        const session = sessions.get(id)
-        if (session === undefined) return false
-        await session.takeEntries(entries)
-        return true
-      },
+      takeEntries: spaces.takeEntries,
     })
   for (const view of friendList()) void letters?.load(view.id).catch(() => undefined)
 
@@ -2045,11 +1986,12 @@ export async function createMessenger(deps: MessengerDeps) {
         await devices.loadFriend(id)
         if (!(await devices.takeFriend(id, log))) return
         setState('friends', id, 'devices', devices.friendDeviceCount(id))
-        sessions.get(id)?.recheck()
+        spaces.recheck(id)
       },
       stopped: () => closed,
     })
   await nameOldFriendships()
+  await tombFarewells()
   // What the shared log already holds, applied: entries kept before a reload or a crash, or an
   // add and its tomb taken together, never show up as a change.
   await dataSync.apply(sharedLog.view()).catch(() => undefined)
@@ -2063,7 +2005,7 @@ export async function createMessenger(deps: MessengerDeps) {
     const session = farewellSessions.get(id)
     farewellSessions.delete(id)
     if (session !== undefined) {
-      forget(session)
+      rooms.forget(session)
       await session.close()
     }
     saidFarewells()
@@ -2094,13 +2036,8 @@ export async function createMessenger(deps: MessengerDeps) {
       },
     })
     farewellSessions.set(id, session)
-    places.set(session, async () => {
-      const now = clock.now()
-      const secrets = [record.secret, record.old].filter((secret) => secret !== undefined)
-      const rooms = await Promise.all(secrets.map((secret) => pairRoomsAt(crypto, secret, now)))
-      return rooms.flat()
-    })
-    await syncRooms(session)
+    const secrets = [record.secret, record.old].filter((secret) => secret !== undefined)
+    await rooms.place(session, () => pairRooms(crypto, secrets, clock.now()))
   }
 
   async function removeFriend(
@@ -2109,10 +2046,7 @@ export async function createMessenger(deps: MessengerDeps) {
   ) {
     const view = friend(id)
     if (closed || view === undefined) return
-    const session = sessions.get(id)
-    sessions.delete(id)
-    if (session !== undefined) forget(session)
-    await session?.close()
+    await spaces.stop(id)
     batch(() => {
       setState(
         'friends',
@@ -2143,6 +2077,7 @@ export async function createMessenger(deps: MessengerDeps) {
       const old = kept?.replacing?.heardAt === undefined ? kept?.replacing?.old : undefined
       const record: FarewellRecord = {
         id,
+        ...(view.inc === undefined ? {} : { inc: view.inc }),
         ...(view.secret === undefined ? {} : { secret: view.secret }),
         ...(old === undefined ? {} : { old }),
         ...(mailed ? { mailed: true } : {}),
@@ -2194,16 +2129,15 @@ export async function createMessenger(deps: MessengerDeps) {
     selfSession = session
     // While a self secret from before is replaced, its rooms too, until another of your devices
     // is seen with the new one.
-    places.set(session, async () => {
+    await rooms.place(session, async () => {
       const kept = devices.selfSecretState()
       if (kept === undefined) return []
       const now = clock.now()
-      const rooms = await Promise.all(
+      const specs = await Promise.all(
         roomSecrets(kept).map((secret) => selfRoomsAt(crypto, secret, now)),
       )
-      return rooms.flat()
+      return specs.flat()
     })
-    await syncRooms(session)
   }
 
   /** Keeps a new profile and tells friends; `changedAt` when the name or message changed. */
@@ -2216,7 +2150,7 @@ export async function createMessenger(deps: MessengerDeps) {
     await store.set(KEYS.profile, profile())
     if (changedAt !== undefined) await store.set(KEYS.profileChangedAt, changedAt)
     if (first) await connect()
-    else for (const session of sessions.values()) session.announce()
+    else spaces.announce()
     // Each open link's card shows the name you go by now.
     if (renamed && !first) void inviteLinks?.refresh().catch(() => undefined)
     // The code's host answers with the name it was started with.
@@ -2293,7 +2227,8 @@ export async function createMessenger(deps: MessengerDeps) {
     void inviteLinks?.refresh().catch(() => undefined)
     await actOnRemovals()
     void sharedLog.deviceLogChanged().catch(() => undefined)
-    for (const session of [...sessions.values(), ...farewellSessions.values()]) {
+    spaces.devicesChanged()
+    for (const session of farewellSessions.values()) {
       session.recheck()
       session.shareDevices()
     }
@@ -2329,11 +2264,10 @@ export async function createMessenger(deps: MessengerDeps) {
     hosting += 1
     await stopHosting?.()
     stopHosting = undefined
-    const all = [...sessions.values(), ...farewellSessions.values()]
-    sessions.clear()
+    const farewellsHere = [...farewellSessions.values()]
     farewellSessions.clear()
-    for (const session of all) forget(session)
-    await Promise.all(all.map((session) => session.close()))
+    for (const session of farewellsHere) rooms.forget(session)
+    await Promise.all([spaces.stopAll(), ...farewellsHere.map((session) => session.close())])
   }
 
   // Linking a new device from this one: one code at a time, for 10 minutes.
@@ -2654,7 +2588,7 @@ export async function createMessenger(deps: MessengerDeps) {
     const leaving = selfSession
     selfSession = undefined
     if (leaving !== undefined) {
-      forget(leaving)
+      rooms.forget(leaving)
       await leaving.close()
     }
   }
@@ -2666,9 +2600,7 @@ export async function createMessenger(deps: MessengerDeps) {
     while (!closed) {
       await clock.sleep(untilPairDaysChange(clock.now()))
       if (closed) return
-      await Promise.all(
-        [...places.keys()].map((session) => syncRooms(session).catch(() => undefined)),
-      )
+      await rooms.syncAll()
     }
   })()
 
@@ -2968,30 +2900,13 @@ export async function createMessenger(deps: MessengerDeps) {
     async send(id: PeerId, text: string) {
       const trimmed = text.trim()
       if (trimmed === '' || devices.status() !== 'active') return
-      lastTypingSent.delete(id)
-      await sessions.get(id)?.send(trimmed)
-      letters?.wrote(id)
+      await spaces.send(id, trimmed)
       lookSoon(MAIL_AFTER_SEND_MS)
     },
     /** Call on every edit of the draft; it throttles what goes on the wire. */
-    typing(id: PeerId, active: boolean) {
-      const session = sessions.get(id)
-      if (session === undefined) return
-      const last = lastTypingSent.get(id)
-      if (!active) {
-        if (last !== undefined) session.typing(false)
-        lastTypingSent.delete(id)
-        return
-      }
-      if (last !== undefined && clock.now() - last < TYPING_REFRESH_MS) return
-      lastTypingSent.set(id, clock.now())
-      session.typing(true)
-    },
+    typing: spaces.typing,
     buzz(id: PeerId) {
-      const session = sessions.get(id)
-      if (session === undefined || !session.online()) return
-      session.buzz()
-      note(id, 'buzz-out')
+      if (spaces.buzz(id)) note(id, 'buzz-out')
     },
     fingerprintOf: (id: PeerId) => fingerprint(crypto, id),
     /** The traits of someone's pixel pigeon (docs/design.md, Avatars). */
@@ -3028,7 +2943,7 @@ export async function createMessenger(deps: MessengerDeps) {
     inFlight: () => writes.size > 0 || (letters?.busy() ?? false),
     /** For a closing tab: friends see you go offline at once. */
     goodbye() {
-      for (const session of sessions.values()) session.goodbye()
+      spaces.goodbye()
     },
     close,
   }

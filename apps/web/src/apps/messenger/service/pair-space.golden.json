@@ -1,0 +1,464 @@
+{
+  "joins": [
+    "mika <pair room: pairRoomOn(secret, 2026-11-24)> <room password: pairPassword(secret)>",
+    "mika <pair room: pairRoomOn(secret, 2026-11-24)> <room password: pairPassword(secret)>",
+    "rook <pair room: pairRoomOn(secret, 2026-11-24)> <room password: pairPassword(secret)>",
+    "rook <pair room: pairRoomOn(secret, 2026-11-24)> <room password: pairPassword(secret)>"
+  ],
+  "sent": {
+    "rook": [
+      {
+        "at": 1795521600000,
+        "body": {
+          "nonce": "<nonce>",
+          "type": "nonce"
+        },
+        "from": "<rook>",
+        "room": "<chat id: pairRoom(rook, mika)>",
+        "v": 1,
+        "via": "<pair room: pairRoomOn(secret, 2026-11-24)>"
+      },
+      {
+        "at": 1795521600000,
+        "body": {
+          "avatar": 1,
+          "binding": "<binding>",
+          "devices": true,
+          "handle": "Rook",
+          "instance": "<instance>",
+          "lighthouses": [
+            {
+              "id": "igsyji6qdgtd4c4aobg7tw5nwdum65f7errvu2vx7ulxts7y4aoa",
+              "name": "Test Lighthouse",
+              "url": "wss://lighthouse.test/"
+            }
+          ],
+          "sealing": {
+            "device": "<rook>",
+            "hpke": "bfaxhq5jtx3qzpzkno4rgzvxnlrw7fo7ojb4qgd2i232lfdfajta",
+            "key": "BJTTNdJojeH5r4XXpPgpgQuSOYWuae/hZbkyGnBHLUQ3Xyp4hsjSDgdx6x9oAgvIsRD7ryrIGi/r4VZfDMlwSzU=",
+            "sig": "r6kfxnspu5pp7rafx5ymg3gudfq2g4x2h7yq6i4ah63gid75avgq"
+          },
+          "type": "hello"
+        },
+        "from": "<rook>",
+        "room": "<chat id: pairRoom(rook, mika)>",
+        "v": 1,
+        "via": "<pair room: pairRoomOn(secret, 2026-11-24)>"
+      },
+      {
+        "at": 1795521600000,
+        "body": {
+          "message": "",
+          "status": "online",
+          "type": "presence"
+        },
+        "from": "<rook>",
+        "room": "<chat id: pairRoom(rook, mika)>",
+        "v": 1,
+        "via": "<pair room: pairRoomOn(secret, 2026-11-24)>"
+      },
+      {
+        "at": 1795521600000,
+        "body": {
+          "have": {},
+          "type": "log-sync"
+        },
+        "from": "<rook>",
+        "room": "<chat id: pairRoom(rook, mika)>",
+        "v": 1,
+        "via": "<pair room: pairRoomOn(secret, 2026-11-24)>"
+      },
+      {
+        "at": 1795521600000,
+        "body": {
+          "active": true,
+          "type": "typing"
+        },
+        "from": "<rook>",
+        "room": "<chat id: pairRoom(rook, mika)>",
+        "v": 1,
+        "via": "<pair room: pairRoomOn(secret, 2026-11-24)>"
+      },
+      {
+        "at": 1795521600000,
+        "body": {
+          "entries": [
+            {
+              "at": 1795521600000,
+              "author": "<rook>",
+              "lamport": 2,
+              "seq": 1,
+              "sig": "vktrakjitcvbah7qgitur7cbbyimshavqexhkphmvq7ggnpn635a",
+              "text": "hi mika"
+            }
+          ],
+          "type": "log-entries"
+        },
+        "from": "<rook>",
+        "room": "<chat id: pairRoom(rook, mika)>",
+        "v": 1,
+        "via": "<pair room: pairRoomOn(secret, 2026-11-24)>"
+      },
+      {
+        "at": 1795521600000,
+        "body": {
+          "type": "buzz"
+        },
+        "from": "<rook>",
+        "room": "<chat id: pairRoom(rook, mika)>",
+        "v": 1,
+        "via": "<pair room: pairRoomOn(secret, 2026-11-24)>"
+      }
+    ],
+    "mika": [
+      {
+        "at": 1795521600000,
+        "body": {
+          "nonce": "<nonce>",
+          "type": "nonce"
+        },
+        "from": "<mika>",
+        "room": "<chat id: pairRoom(rook, mika)>",
+        "v": 1,
+        "via": "<pair room: pairRoomOn(secret, 2026-11-24)>"
+      },
+      {
+        "at": 1795521600000,
+        "body": {
+          "avatar": 1,
+          "binding": "<binding>",
+          "devices": true,
+          "handle": "Mika",
+          "instance": "<instance>",
+          "lighthouses": [
+            {
+              "id": "igsyji6qdgtd4c4aobg7tw5nwdum65f7errvu2vx7ulxts7y4aoa",
+              "name": "Test Lighthouse",
+              "url": "wss://lighthouse.test/"
+            }
+          ],
+          "sealing": {
+            "device": "<mika>",
+            "hpke": "4xbhxsuzltbtciufamen65ucd75sl4docyqcrfoqp2vjy6v4hxrq",
+            "key": "BAnvIXGVlSpCyRIFr/lEztgKgHr10s6cVpepmoPAaI+83HX4uHF63gn/VzPOeM77RwySsOSqtG2VAjB0ys7vupM=",
+            "sig": "5emr46jhzlqwrzjr3sj4bqcsxl44rsevsqqgsfbq45me64v4g3la"
+          },
+          "type": "hello"
+        },
+        "from": "<mika>",
+        "room": "<chat id: pairRoom(rook, mika)>",
+        "v": 1,
+        "via": "<pair room: pairRoomOn(secret, 2026-11-24)>"
+      },
+      {
+        "at": 1795521600000,
+        "body": {
+          "message": "brb",
+          "status": "away",
+          "type": "presence"
+        },
+        "from": "<mika>",
+        "room": "<chat id: pairRoom(rook, mika)>",
+        "v": 1,
+        "via": "<pair room: pairRoomOn(secret, 2026-11-24)>"
+      },
+      {
+        "at": 1795521600000,
+        "body": {
+          "have": {},
+          "type": "log-sync"
+        },
+        "from": "<mika>",
+        "room": "<chat id: pairRoom(rook, mika)>",
+        "v": 1,
+        "via": "<pair room: pairRoomOn(secret, 2026-11-24)>"
+      },
+      {
+        "at": 1795521600000,
+        "body": {
+          "entries": [
+            {
+              "at": 1795521600000,
+              "author": "<mika>",
+              "lamport": 1,
+              "seq": 1,
+              "sig": "d4mbqh7fztos4isnaf6umejfmsswuu5tqcohfmrf7wticjsdpqma",
+              "text": "hi rook"
+            }
+          ],
+          "type": "log-entries"
+        },
+        "from": "<mika>",
+        "room": "<chat id: pairRoom(rook, mika)>",
+        "v": 1,
+        "via": "<pair room: pairRoomOn(secret, 2026-11-24)>"
+      }
+    ]
+  },
+  "mail": [
+    {
+      "who": "rook",
+      "tag": "<mail tag: mailTag(secret, mika, 2026-11-24)>",
+      "letter": {
+        "kind": "letter",
+        "sender": "<rook>",
+        "to": "<mika>",
+        "date": "2026-11-24",
+        "id": "<letter id 1>",
+        "head": {
+          "epoch": 0,
+          "seq": 0
+        },
+        "from": "<rook>",
+        "at": 1795521605000,
+        "body": {
+          "entries": [
+            {
+              "at": 1795521600000,
+              "author": "<rook>",
+              "lamport": 2,
+              "seq": 1,
+              "sig": "vktrakjitcvbah7qgitur7cbbyimshavqexhkphmvq7ggnpn635a",
+              "text": "hi mika"
+            },
+            {
+              "at": 1795521600000,
+              "author": "<rook>",
+              "lamport": 3,
+              "seq": 2,
+              "sig": "nbxr66ohuom5ucr74e7vly46pd7aqxe5zlkvpxxsxhohgl2sdrga",
+              "text": "while you were out"
+            }
+          ],
+          "log": "<chat id: pairRoom(rook, mika)>"
+        }
+      }
+    },
+    {
+      "who": "mika",
+      "tag": "<mail tag: mailTag(secret, rook, 2026-11-24)>",
+      "letter": {
+        "kind": "receipt",
+        "sender": "<mika>",
+        "to": "<rook>",
+        "date": "2026-11-24",
+        "id": "<letter id 2>",
+        "head": {
+          "epoch": 0,
+          "seq": 0
+        },
+        "from": "<mika>",
+        "at": 1795521605000,
+        "body": {
+          "for": "<letter id 1>"
+        }
+      }
+    },
+    {
+      "who": "rook",
+      "tag": "<mail tag: mailTag(secret, mika, 2026-11-24)>",
+      "letter": {
+        "kind": "farewell",
+        "sender": "<rook>",
+        "to": "<mika>",
+        "date": "2026-11-24",
+        "id": "<letter id 3>",
+        "head": {
+          "epoch": 0,
+          "seq": 0
+        },
+        "from": "<rook>",
+        "at": 1795521605000,
+        "body": {}
+      }
+    },
+    {
+      "who": "mika",
+      "tag": "<mail tag: mailTag(secret, rook, 2026-11-24)>",
+      "letter": {
+        "kind": "receipt",
+        "sender": "<mika>",
+        "to": "<rook>",
+        "date": "2026-11-24",
+        "id": "<letter id 4>",
+        "head": {
+          "epoch": 0,
+          "seq": 0
+        },
+        "from": "<mika>",
+        "at": 1795521605000,
+        "body": {
+          "for": "<letter id 3>"
+        }
+      }
+    }
+  ],
+  "stored": {
+    "chat": {
+      "rook": {
+        "friends": [
+          {
+            "id": "<mika>",
+            "handle": "Mika",
+            "addedAt": 1795521600000,
+            "inc": "<rook’s incarnation>",
+            "secret": "<pair secret>",
+            "sealed": true
+          }
+        ],
+        "log": {
+          "id": "<chat id: pairRoom(rook, mika)>",
+          "entries": [
+            {
+              "at": 1795521600000,
+              "author": "<mika>",
+              "lamport": 1,
+              "seq": 1,
+              "sig": "d4mbqh7fztos4isnaf6umejfmsswuu5tqcohfmrf7wticjsdpqma",
+              "text": "hi rook"
+            },
+            {
+              "author": "<rook>",
+              "seq": 1,
+              "lamport": 2,
+              "at": 1795521600000,
+              "text": "hi mika",
+              "sig": "vktrakjitcvbah7qgitur7cbbyimshavqexhkphmvq7ggnpn635a"
+            },
+            {
+              "author": "<rook>",
+              "seq": 2,
+              "lamport": 3,
+              "at": 1795521600000,
+              "text": "while you were out",
+              "sig": "nbxr66ohuom5ucr74e7vly46pd7aqxe5zlkvpxxsxhohgl2sdrga"
+            }
+          ]
+        },
+        "letters": {
+          "delivered": 2,
+          "mailed": 2,
+          "sent": [
+            {
+              "id": "<letter id 1>",
+              "from": 1,
+              "upTo": 2,
+              "at": 1795521605000,
+              "where": [
+                "Test Lighthouse"
+              ],
+              "received": true
+            }
+          ],
+          "arrived": {}
+        }
+      },
+      "mika": {
+        "friends": [
+          {
+            "id": "<rook>",
+            "handle": "Rook",
+            "addedAt": 1795521600000,
+            "inc": "<mika’s incarnation>",
+            "secret": "<pair secret>",
+            "sealed": true
+          }
+        ],
+        "log": {
+          "id": "<chat id: pairRoom(rook, mika)>",
+          "entries": [
+            {
+              "author": "<mika>",
+              "seq": 1,
+              "lamport": 1,
+              "at": 1795521600000,
+              "text": "hi rook",
+              "sig": "d4mbqh7fztos4isnaf6umejfmsswuu5tqcohfmrf7wticjsdpqma"
+            },
+            {
+              "at": 1795521600000,
+              "author": "<rook>",
+              "lamport": 2,
+              "seq": 1,
+              "sig": "vktrakjitcvbah7qgitur7cbbyimshavqexhkphmvq7ggnpn635a",
+              "text": "hi mika"
+            },
+            {
+              "at": 1795521600000,
+              "author": "<rook>",
+              "lamport": 3,
+              "seq": 2,
+              "sig": "nbxr66ohuom5ucr74e7vly46pd7aqxe5zlkvpxxsxhohgl2sdrga",
+              "text": "while you were out"
+            }
+          ]
+        },
+        "letters": {
+          "delivered": 0,
+          "mailed": 0,
+          "sent": [],
+          "arrived": {
+            "kdcxdtlud3qsebxmlmfw3iyg5b27e2kbfzvpvfvdxol47mif7poa/2": "Test Lighthouse"
+          }
+        }
+      }
+    },
+    "farewellOwed": [
+      {
+        "id": "<mika>",
+        "inc": "<rook’s incarnation>",
+        "secret": "<pair secret>",
+        "mailed": true
+      }
+    ],
+    "ended": {
+      "rook": {
+        "friends": [],
+        "farewells": []
+      },
+      "mika": {
+        "friends": [
+          {
+            "id": "<rook>",
+            "handle": "Rook",
+            "addedAt": 1795521600000,
+            "inc": "<mika’s incarnation>",
+            "removedYouAt": 1795521605000,
+            "secret": "<pair secret>",
+            "sealed": true
+          }
+        ],
+        "log": {
+          "id": "<chat id: pairRoom(rook, mika)>",
+          "entries": [
+            {
+              "author": "<mika>",
+              "seq": 1,
+              "lamport": 1,
+              "at": 1795521600000,
+              "text": "hi rook",
+              "sig": "d4mbqh7fztos4isnaf6umejfmsswuu5tqcohfmrf7wticjsdpqma"
+            },
+            {
+              "at": 1795521600000,
+              "author": "<rook>",
+              "lamport": 2,
+              "seq": 1,
+              "sig": "vktrakjitcvbah7qgitur7cbbyimshavqexhkphmvq7ggnpn635a",
+              "text": "hi mika"
+            },
+            {
+              "at": 1795521600000,
+              "author": "<rook>",
+              "lamport": 3,
+              "seq": 2,
+              "sig": "nbxr66ohuom5ucr74e7vly46pd7aqxe5zlkvpxxsxhohgl2sdrga",
+              "text": "while you were out"
+            }
+          ]
+        }
+      }
+    }
+  }
+}
