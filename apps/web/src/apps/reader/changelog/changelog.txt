@@ -6,8 +6,10 @@
 
 0.8.7, 28 November 2026
 ----------------------------------------------
-  * Write the add for old friends at every
-    start, not once.
+  * Friends made on a device linked before
+    0.8.4 now reach your other devices too.
+    Keep both open for a minute after the
+    update, and they show on each.
 
 0.8.6, 28 November 2026
 ----------------------------------------------
