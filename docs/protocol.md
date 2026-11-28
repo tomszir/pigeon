@@ -780,7 +780,8 @@ A group's member list ([ADR-0067](decisions/0067-shared-spaces-for-groups-and-pa
   - With E the owner's newest epoch held, the chain counts up to its newest entry for E, with everything it chains back through. Older-epoch entries past that count for nothing.
   - No entry for E (a recovery since the last pin): the group waits, nothing counts and nothing is sealed, until E's writer signs a `pin`. It chains to the head it held when it signed the `recover`, or the best head it holds. A closed group is pinned too, and is closed again.
 - Only the writer counts live members (at most 12, the owner included). Receivers take what the writer signed.
-- A device keeps at most 1,000 entries per owner epoch.
+- A device keeps at most 1,000 entries per owner epoch. The writer keeps `seq` 999 for a `close` and 1,000 for the pin after it, so a full group can still be closed and pinned.
+- An entry or tomb whose signer's device log isn't held yet (a new epoch, a newly linked device) isn't kept. Merge device logs first, and offer it again once they arrive.
 
 ### Tombs
 

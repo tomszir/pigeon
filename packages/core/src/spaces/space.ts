@@ -312,7 +312,7 @@ export async function spaceView(crypto: Crypto, space: Space, logs: SpaceLogs): 
         members.set(entry.member, {
           member: entry.member,
           incs: [...incs, entry.inc],
-          name: entry.name,
+          name: cleanHandle(entry.name) || 'Friend',
         })
         break
       }
@@ -433,7 +433,11 @@ export async function mergeSpace(
 }
 
 /** A name as the writer signs it: stripped as handles are, at most 32 characters. */
-const signedName = (name: string) => cleanHandle(name).slice(0, MAX_SPACE_NAME_LENGTH).trim()
+const signedName = (name: string) =>
+  cleanHandle(name)
+    .slice(0, MAX_SPACE_NAME_LENGTH)
+    .replace(/[\ud800-\udbff]$/, '')
+    .trim()
 
 const validAt = (at: number) => Number.isSafeInteger(at) && at >= 0
 
@@ -540,7 +544,10 @@ export async function appendSpaceEntry(
     if (view.status === 'closed') return err('closed')
     const last = view.chain.at(-1)
     if (last === undefined) return err('waiting')
-    if (last.seq >= MAX_SPACE_ENTRIES) return err('full')
+    // The last two numbers are kept for a close and the pin after it, so a full group can still
+    // be closed, and pinned after its owner's recovery.
+    const room = write.kind === 'close' ? MAX_SPACE_ENTRIES - 1 : MAX_SPACE_ENTRIES - 2
+    if (last.seq >= room) return err('full')
     const next = { ...head, epoch: state.epoch, seq: last.seq + 1, prev: last.sig }
     switch (write.kind) {
       case 'add': {

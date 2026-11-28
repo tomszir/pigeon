@@ -226,6 +226,9 @@ describe('a group space', () => {
     const { logs, space, open } = await cast()
     const named = await write(space, logs, { kind: 'name', name: ` ‮Re${'a'.repeat(40)}\n` }, 20)
     expect(named.entry.kind === 'name' && named.entry.name).toBe(`Re${'a'.repeat(30)}`)
+    // Cut at 32 UTF-16 units, never through a character.
+    const emoji = await write(space, logs, { kind: 'name', name: `${'a'.repeat(31)}😀` }, 20)
+    expect(emoji.entry.kind === 'name' && emoji.entry.name).toBe('a'.repeat(31))
     const long = await craft(owner, space, open, { kind: 'name', name: 'b'.repeat(33) })
     expect(await mergeSpace(crypto, space, { entries: [long] }, logs)).toBe(space)
     const dirty = await craft(owner, space, open, { kind: 'name', name: 'Ro⁦ok' })
@@ -248,6 +251,18 @@ describe('a group space', () => {
     })
     const past = await craft(owner, held, entries.at(-1) as SpaceEntry, { kind: 'close' })
     expect(await mergeSpace(crypto, held, { entries: [past] }, logs)).toBe(held)
+
+    // The writer keeps the last two numbers for a close and the pin after it.
+    const nearly = await mergeSpace(crypto, space, { entries: entries.slice(0, -2) }, logs)
+    expect(await appendSpaceEntry(crypto, nearly, logs, owner, await add(ann), 30)).toEqual({
+      ok: false,
+      error: 'full',
+    })
+    const closed = await write(nearly, logs, { kind: 'close' }, 31)
+    const after = await recovered(logs, 40)
+    const pinned = await write(closed.space, after, { kind: 'pin' }, 41, tablet)
+    expect(pinned.entry.seq).toBe(MAX_SPACE_ENTRIES)
+    expect((await view(pinned.space, after)).status).toBe('closed')
   })
 
   it('refuses entries and tombs in any other shape', async () => {
