@@ -90,6 +90,8 @@ export const isSecretKnows = (value: unknown): value is SecretKnows =>
 /** A friend you removed who hasn't been told yet, and where to find them. */
 export interface FarewellRecord {
   readonly id: PeerId
+  /** The friendship that ended, so the farewell can be tombed in your shared log (#295). */
+  readonly inc?: string | undefined
   readonly secret?: string | undefined
   /** The secret being replaced, while they may not have heard of the new one: met in too. */
   readonly old?: string | undefined
@@ -276,7 +278,11 @@ const isPlace = (record: Record<string, unknown>) =>
 
 /** A farewell: who, and where to find them. */
 export const isFarewell = (entry: unknown): entry is FarewellRecord =>
-  isObject(entry) && typeof entry['id'] === 'string' && isPeerId(entry['id']) && isPlace(entry)
+  isObject(entry) &&
+  typeof entry['id'] === 'string' &&
+  isPeerId(entry['id']) &&
+  (entry['inc'] === undefined || isIncarnation(entry['inc'])) &&
+  isPlace(entry)
 
 export function isFarewells(value: unknown): value is readonly FarewellRecord[] {
   return Array.isArray(value) && value.every(isFarewell)
