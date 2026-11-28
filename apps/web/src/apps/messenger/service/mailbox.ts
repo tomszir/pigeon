@@ -583,8 +583,12 @@ export function createMailbox(deps: MailboxDeps): Mailbox {
             { stopped: deps.stopped },
           )
           if (deps.stopped()) return completed
-          // One that didn't finish saves nothing, keeping its days: the next reads them again.
+          // One that didn't finish keeps its days: the next reads them again.
           if (read.complete) reached[lighthouse.id] = { cursor: read.cursor, at }
+          // One that stopped at its cap saves how far it read, so the next starts there: a blob
+          // taken here may stay listed, kept for other devices, and be first again otherwise.
+          else if (read.capped && read.cursor > last.cursor)
+            reached[lighthouse.id] = { cursor: read.cursor, at: last.at }
           deps.onRead?.(lighthouse, {
             at,
             complete: read.complete,

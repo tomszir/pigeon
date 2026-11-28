@@ -5,9 +5,12 @@
 // a later seq. Saving the furthest would pass a blob put under a list that finished while another
 // was still reading.
 //
-// A look is capped, as a Lighthouse can list without end: at `MAX_LOOK_ITEMS` blobs handled and
-// `MAX_LOOK_PAGES` pages asked for. At either it stops, saves nothing and leaves the rest for the
-// next look, which finds what this one took already dropped.
+// A look is capped, as a Lighthouse can list without end: at `MAX_LOOK_ITEMS` blobs handled or
+// `MAX_LOOK_PAGES` pages asked for, checked after each round of pages, so every list has read as
+// far as the others. It then stops and leaves the rest for the next look, saving the cursor as far
+// as every list had read (the least of them, as above), since a Lighthouse keeps a blob until
+// every device of yours has dropped it, and a look that saved nothing would find the same blobs
+// first at every check. The days it read stay, as with any look that didn't finish.
 import { MAX_LIST_TAGS } from '@pigeon/core'
 
 /**
@@ -53,7 +56,10 @@ export interface LookResult {
   readonly complete: boolean
   /** The look stopped at its cap, with more listed or still to ask for. */
   readonly capped: boolean
-  /** The cursor to save, when complete. */
+  /**
+   * The cursor to save, when complete. When capped, as far as every list had read, to save
+   * with the days kept: it's the cursor the look started from if something was left for later.
+   */
   readonly cursor: number
   /** The furthest cursor any list was answered with. */
   readonly listedTo: number
@@ -99,20 +105,12 @@ export async function readLighthouse(
   /** One page of `entry`; false when it couldn't be read. */
   const page = async (entry: List): Promise<boolean> => {
     if (options.stopped?.() === true) return false
-    if (pages >= maxPages) {
-      capped = true
-      return false
-    }
     pages += 1
     // Anything put after this is asked for has a later seq than anything listed before it.
     const before = seen
     const listed = await list(entry.tags, entry.at)
     if (listed === undefined) return false
     for (const one of listed.items) {
-      if (handled >= maxItems) {
-        capped = true
-        return false
-      }
       handled += 1
       const outcome = await item(one)
       if (outcome.kind === 'failed') return false
@@ -127,15 +125,32 @@ export async function readLighthouse(
     return true
   }
 
+  const over = () => handled >= maxItems || pages >= maxPages
+  /** Past the cap: each finished list is asked once more, then the cursor is as far as all read. */
+  const stopAtCap = async (): Promise<LookResult> => {
+    capped = true
+    // Left for later, or a blob this device didn't take: the cursor can't pass it.
+    if (held) return unfinished()
+    for (const entry of lists)
+      if (entry.done && entry.proven < seen && !(await page(entry))) return unfinished()
+    const least = Math.min(...lists.map((entry) => Math.max(entry.at, entry.proven)))
+    return { complete: false, capped, cursor: Math.max(cursor, least), listedTo: seen }
+  }
+
   // A round at a time: a page from every list not finished.
-  while (lists.some((entry) => !entry.done))
+  while (lists.some((entry) => !entry.done)) {
     for (const entry of lists) if (!entry.done && !(await page(entry))) return unfinished()
+    if (over() && lists.some((entry) => !entry.done)) return stopAtCap()
+  }
   // A list that finished before the others got as far is asked once more, so it can count that
   // far too: an empty list early in a round would otherwise hold the cursor where it was.
   for (const entry of lists)
     if (entry.proven < seen) {
       entry.done = false
-      while (!entry.done) if (!(await page(entry))) return unfinished()
+      while (!entry.done) {
+        if (!(await page(entry))) return unfinished()
+        if (!entry.done && over()) return stopAtCap()
+      }
     }
   if (held) return unfinished()
   // The least over every list, so nothing a list hasn't listed is passed by.

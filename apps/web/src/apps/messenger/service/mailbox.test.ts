@@ -702,7 +702,7 @@ describe('the mailbox', () => {
   })
 
   describe('a Lighthouse that lists without end', () => {
-    it('is read to a cap, leaves the rest for the next fetch and keeps its days', async () => {
+    it('is read to a cap, and the next fetch goes on from there with the days kept', async () => {
       const endless = { lists: 0, gets: 0 }
       const { address, device } = setup({ endless })
       const store = createMemoryStore()
@@ -711,13 +711,18 @@ describe('the mailbox', () => {
       const mika = device('mika-phone', 'mika', { store })
       const from: Source = { sender: fakeSigner('rook').id, secret, kinds: ['farewell'] }
       await mika.mailbox.fetch([address], [from], async () => true)
-      // Bounded, where it would otherwise have run for as long as the Lighthouse answered.
-      expect(endless.gets).toBe(MAX_LOOK_ITEMS)
+      // Bounded, where it would otherwise have run for as long as the Lighthouse answered: the
+      // cap is checked after a page, so it's at most a page over.
+      expect(endless.gets).toBeGreaterThanOrEqual(MAX_LOOK_ITEMS)
+      expect(endless.gets).toBeLessThan(MAX_LOOK_ITEMS + 256)
       expect(endless.lists).toBeLessThanOrEqual(MAX_LOOK_PAGES)
-      // Not finished: the cursor and days stay, so what's left is read at the next check.
-      expect(await store.get('mail-fetched')).toEqual(before)
+      // Not finished: the days stay, so the next fetch reads them all, but the cursor moved on.
+      const saved = (await store.get('mail-fetched')) as typeof before
+      expect(saved[address.id]?.at).toBe(NOON - 5 * DAY)
+      expect(saved[address.id]?.cursor).toBeGreaterThan(0)
+      const gets = endless.gets
       await mika.mailbox.fetch([address], [from], async () => true)
-      expect(endless.gets).toBe(2 * MAX_LOOK_ITEMS)
+      expect(endless.gets - gets).toBeLessThan(MAX_LOOK_ITEMS + 256)
     })
   })
 
