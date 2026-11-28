@@ -77,6 +77,7 @@ import {
   type SealCrypto,
   type Sealer,
   type SharedOp,
+  type SharedView,
   type Signer,
   SYNC_MAIL_KIND,
   sealingKeyToKeep,
@@ -154,7 +155,6 @@ import {
   type FarewellRecord,
   type FriendRecord,
   type HostedInvite,
-  isBlockedRecords,
   isChatLog,
   isHostedInvite,
   isMailBook,
@@ -750,6 +750,7 @@ export async function createMessenger(deps: MessengerDeps) {
     announce: () => selfSession?.announceSync(),
     onChange: async (view) => {
       await dataSync.apply(view)
+      await dropStaleKept(view)
       // A decision on a request through one of this device's links: carried out, not awaited,
       // as answering may write to the log this change is still in.
       if (view.decisions.size > 0) void carryOutDecisions().catch(() => undefined)
@@ -802,6 +803,31 @@ export async function createMessenger(deps: MessengerDeps) {
     }
     return undefined
   }
+  /** Chats kept for a friendship another device began by pairing again: friend → incarnation. */
+  async function keptChats(): Promise<Readonly<Record<PeerId, string>>> {
+    const kept = await store.get(KEYS.keptChats)
+    return typeof kept === 'object' && kept !== null && !Array.isArray(kept)
+      ? (kept as Record<PeerId, string>)
+      : {}
+  }
+  async function keepChat(id: PeerId, inc: string) {
+    await store.set(KEYS.keptChats, { ...(await keptChats()), [id]: inc })
+  }
+  async function forgetKept(id: PeerId) {
+    const { [id]: _gone, ...rest } = await keptChats()
+    if (_gone !== undefined) await store.set(KEYS.keptChats, rest)
+  }
+  /** A chat that belongs to no friendship this device will hold: gone. */
+  async function forgetChat(id: PeerId) {
+    await store.delete(KEYS.log(id))
+    await forgetKept(id)
+  }
+  /** A kept chat whose friendship ended before its card came, or never shows: gone. */
+  async function dropStaleKept(view: SharedView) {
+    for (const [id, inc] of Object.entries(await keptChats()))
+      if (view.ended.has(inc) && friend(id) === undefined) await forgetChat(id)
+  }
+
   /** Entries a history page is bringing in right now: not news, so nobody is told of them. */
   const paged = new Set<string>()
   /**
@@ -958,7 +984,14 @@ export async function createMessenger(deps: MessengerDeps) {
     if (book.lighthouses.length > 0)
       await heardKeys(record.id, { type: 'keys', device: record.id, lighthouses: book.lighthouses })
     const pairRoomName = await pairRoom(crypto, self, record.id)
-    await addFriend({ ...record, ...(renew ? { renew: true } : {}) }, emptyLog(pairRoomName))
+    // The chat kept for this very friendship, when it began by pairing again elsewhere.
+    const kept =
+      (await keptChats())[record.id] === record.inc
+        ? await store.get(KEYS.log(record.id))
+        : undefined
+    const chat = isChatLog(kept) && kept.id === pairRoomName ? kept : emptyLog(pairRoomName)
+    await forgetKept(record.id)
+    await addFriend({ ...record, ...(renew ? { renew: true } : {}) }, chat)
     await saveFriends()
     await dataSync.apply(sharedLog.view())
     await meet(record.id)
@@ -1635,7 +1668,11 @@ export async function createMessenger(deps: MessengerDeps) {
     letters?.remember(record.id)
     const existing = friend(record.id)
     if (existing !== undefined) {
-      // Paired again, perhaps after they'd removed you: friends once more.
+      // Paired again, perhaps after they'd removed you: friends once more, in a new friendship,
+      // so an unfriend another device of yours made before hearing of it ends only the old one
+      // (#259). The old one ends everywhere once this device sees them in the new.
+      const repaired = record.secret === undefined ? undefined : dataSync.newInc()
+      if (repaired !== undefined) setState('friends', record.id, 'inc', repaired)
       setState('friends', record.id, {
         handle: cleanHandle(record.handle),
         name: nameOf(record.handle, existing.petname),
@@ -1651,9 +1688,13 @@ export async function createMessenger(deps: MessengerDeps) {
               begun: record.begun,
             }),
       })
+      if (repaired !== undefined)
+        await dataSync.began(record.id, repaired, cleanHandle(record.handle))
       return existing
     }
-    // A friendship that begins here, rather than one read back or brought by a link bundle.
+    // A friendship that begins here, rather than one read back or brought by a link bundle: no
+    // chat from an earlier one with them comes back on a reload.
+    if (log === undefined) await forgetChat(record.id)
     const inc = record.inc ?? (log === undefined ? dataSync.newInc() : undefined)
     const room = await pairRoom(crypto, self, record.id)
     const chat = log ?? emptyLog(room)
@@ -1843,6 +1884,9 @@ export async function createMessenger(deps: MessengerDeps) {
   const { readable, unreadable } = splitFriendRecords(await store.get(KEYS.friends))
   // Counts include what earlier runs set aside, so every start says so again.
   const friendsAside = await setAside(KEYS.unreadableFriends, unreadable)
+  /** Friend records this Pigeon can't read, as they were: handed on to a device linked from here. */
+  const storedAside = await store.get(KEYS.unreadableFriends)
+  const asideFriends: readonly unknown[] = Array.isArray(storedAside) ? storedAside : []
   if (friendsAside > 0) events.onFriendsSetAside?.(friendsAside)
   if (blockedAside > 0) events.onBlockedSetAside?.(blockedAside)
   if (farewellsAside > 0) events.onFarewellsSetAside?.(farewellsAside)
@@ -2023,7 +2067,10 @@ export async function createMessenger(deps: MessengerDeps) {
     await syncRooms(session)
   }
 
-  async function removeFriend(id: PeerId, options: { block: boolean; quiet?: boolean }) {
+  async function removeFriend(
+    id: PeerId,
+    options: { block: boolean; quiet?: boolean; keepChatFor?: string },
+  ) {
     const view = friend(id)
     if (closed || view === undefined) return
     const session = sessions.get(id)
@@ -2037,7 +2084,9 @@ export async function createMessenger(deps: MessengerDeps) {
       )
     })
     await saveFriends()
-    await store.delete(KEYS.log(id))
+    // Kept only for the friendship a re-pairing elsewhere began, which its card picks up.
+    if (options.keepChatFor === undefined) await forgetChat(id)
+    else await keepChat(id, options.keepChatFor)
     await letters?.forget(id)
     // Ended on another device of yours, which tells them.
     if (options.quiet === true) return void (await devices.forgetFriend(id))
@@ -2343,6 +2392,7 @@ export async function createMessenger(deps: MessengerDeps) {
   }
 
   const { bundle, exportData, importData } = createYourData({
+    asideFriends: () => asideFriends,
     crypto,
     store,
     now: clock.now,
@@ -2397,6 +2447,10 @@ export async function createMessenger(deps: MessengerDeps) {
     } catch {
       sent = 'threw'
     }
+    // Its sealing key, checked in its request: your self mail can reach it straight away, before
+    // the two ever meet in the self room (#249).
+    if (sent === 'sent')
+      await heardKeys(self, { type: 'keys', device: request.device, sealing: request.sealing })
     // Left on the list rather than removed, since a removal is final and the same browser could
     // never be linked again; linking it again hands it everything, and My Devices can remove it.
     if (sent !== 'sent') return 'failed'
@@ -2425,20 +2479,26 @@ export async function createMessenger(deps: MessengerDeps) {
     // Friends one by one, as a newer Pigeon may keep some in a shape this one can't read: those
     // are set aside, counted at each start, and the rest come through.
     const friends = bundleFriends(fields['friends'])
-    const blockedList = fields['blocked']
+    // Blocked people one by one too, so one record this Pigeon can't read never refuses the link.
+    const blockedList = Array.isArray(fields['blocked'])
+      ? splitBlockedRecords(fields['blocked'])
+      : undefined
     const profileValue = fields['profile']
     const friendDevices = fields['friendDevices']
-    if (!isPairSecret(secret) || friends === undefined || !isBlockedRecords(blockedList))
-      return false
+    if (!isPairSecret(secret) || friends === undefined || blockedList === undefined) return false
     if (!isProfile(profileValue)) return false
     const logs =
       typeof friendDevices === 'object' && friendDevices !== null
         ? Object.entries(friendDevices)
         : []
     await store.set(KEYS.profile, profileValue)
+    // What's set aside is this identity's now, and kept before what's readable, so a tab closing
+    // in between loses nothing: earlier records of this browser's are replaced, not added to.
+    await store.set(KEYS.unreadableFriends, friends.unreadable as Json)
+    await store.set(KEYS.unreadableBlocked, blockedList.unreadable as Json)
+    await store.set(KEYS.unreadableFarewells, [])
     await store.set(KEYS.friends, friends.readable)
-    await setAside(KEYS.unreadableFriends, friends.unreadable)
-    await store.set(KEYS.blocked, blockedList)
+    await store.set(KEYS.blocked, blockedList.readable)
     // The profile is the other device's now; this one's old change time no longer applies.
     await store.delete(KEYS.profileChangedAt)
     // Nothing of a Pigeon left behind is said as this one, and none of its mail is looked for.
