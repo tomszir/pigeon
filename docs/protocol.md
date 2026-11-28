@@ -228,14 +228,15 @@ Your devices keep the changes you make on any of them in a shared log (`shared-l
 - At most 1 KB. Each device's entries are numbered up to 10,000. Past either, an entry is refused and not passed on.
 - An entry counts only from a device that is or was on your device log. Any other key is refused.
 
-| Kind      | Fields                    | Meaning                                                                                                                                                          |
-| --------- | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `add`     | `{ friend, inc, name? }`  | begins a friendship. `inc` is 16 random bytes in base32 naming it from pairing to its end. `name` is the friend's name then, for a device that doesn't hold them |
-| `tomb`    | `{ friend, inc }`         | ends that friendship for good                                                                                                                                    |
-| `pet`     | `{ friend, name }`        | petname. An empty name goes back to theirs                                                                                                                       |
-| `mute`    | `{ friend, until }`       | a time, `-1` for until you unmute, or `null`                                                                                                                     |
-| `block`   | `{ friend, on, name? }`   | block or unblock                                                                                                                                                 |
-| `setting` | `{ key: "relay", value }` | relay-only                                                                                                                                                       |
+| Kind                 | Fields                    | Meaning                                                                                                                                                                                                                                                                                               |
+| -------------------- | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `add`                | `{ friend, inc, name? }`  | begins a friendship. `inc` is 16 random bytes in base32 naming it from pairing to its end. `name` is the friend's name then, for a device that doesn't hold them                                                                                                                                      |
+| `tomb`               | `{ friend, inc }`         | ends that friendship for good                                                                                                                                                                                                                                                                         |
+| `pet`                | `{ friend, name }`        | petname. An empty name goes back to theirs                                                                                                                                                                                                                                                            |
+| `mute`               | `{ friend, until }`       | a time, `-1` for until you unmute, or `null`                                                                                                                                                                                                                                                          |
+| `block`              | `{ friend, on, name? }`   | block or unblock                                                                                                                                                                                                                                                                                      |
+| `setting`            | `{ key: "relay", value }` | relay-only                                                                                                                                                                                                                                                                                            |
+| `approve`, `decline` | `{ link, asker, asked }`  | a decision on a request through a link another device made: `link` is the link's id (base32 of the first 16 bytes of SHA-256(`pigeon/your-data/v1/link/` + its secret)), `asker` who asked, `asked` when the maker got the request. Only the link's maker carries it out (see Your devices and links) |
 
 - A known kind with any other field, or a field that doesn't hold, is unreadable.
 - A kind is known only when it is one of these names exactly. Names like `constructor` or `__proto__` read as unknown.
@@ -611,7 +612,13 @@ An invite link waits at the inviter's Lighthouses, so it works while the inviter
 #### Your devices and links
 
 - Only the device that made a link answers through it, and only its cards and answers count.
-- It tells your other devices its links (`{ secret, owner, expires, uses, used, open }`) in the self mailbox, only so the Invite Links tab can count links open elsewhere. Nothing about a removal reads that list.
+- It tells your other devices its links in the self mailbox: `{ secret, owner, expires, uses, used, open, requests }`, where `requests` holds who asked, each `{ identity, name, fingerprint, at, state }`: those still waiting first, then the newest, at most 20 a link and 16 KB across every link, so the news always fits one letter. `at` is when this device got the request, by its own clock, later than any request from the same person it replaces. Never a link's drop or claim key, and never where an asker waits for the answer. It's told again whenever a request comes or is answered.
+- A device shows only the links of devices on its list now.
+- Any of your devices can Add or Decline a request there, as an `approve` or `decline` entry in your shared log. Nothing is answered from it.
+- The link's maker carries decisions out, at start, after each mail check and when the log changes:
+  - For each request still waiting, it takes the earliest decision (by stamp, device, number) from a device on its list now, itself included. One from a device removed since lapses.
+  - It answers through its own Add or Decline, as if chosen there. A request answered once is never answered again, whatever later decision comes.
+- Until then, the device that decided shows "waiting for" the maker by name.
 - Removing a device closes no link.
 - Every device on the list, and one taken off, holds the secret of each link it heard of and can put cards under it, signed on the old log. Whoever opens another device's link takes none of those cards or answers, so a removed device can do nothing through them.
 - A removed device's own links name it as maker, so it can still answer through them as you until each ends (at most 7 days after made), plus the two days an asker keeps taking answers. It can't extend a link, since the end is in the link.

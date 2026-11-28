@@ -16,6 +16,7 @@ import { fakeCrypto, fakeSigner } from '../testing/testing.ts'
 import {
   appendShared,
   blockOps,
+  linkId,
   oldIncarnation,
   removalAt,
   settleOps,
@@ -24,9 +25,11 @@ import {
 } from './changes.ts'
 import {
   isIncarnation,
+  isLinkId,
   isSharedEntry,
   MAX_SHARED_ENTRY_BYTES,
   readOp,
+  requestKey,
   SHARED_ENTRY_CONTEXT,
   type SharedEntry,
   type SharedOp,
@@ -455,5 +458,47 @@ describe('a friendship from before the shared log', () => {
     expect(isIncarnation(inc)).toBe(true)
     expect(await oldIncarnation(crypto, phone.id)).toBe(inc)
     expect(await oldIncarnation(crypto, laptop.id)).not.toBe(inc)
+  })
+})
+
+describe('a decision on a request through a link', () => {
+  it('names the link by an id from its secret, never the secret', async () => {
+    const id = await linkId(crypto, 'abc')
+    expect(isLinkId(id)).toBe(true)
+    expect(await linkId(crypto, 'abc')).toBe(id)
+    expect(await linkId(crypto, 'abd')).not.toBe(id)
+  })
+
+  it('is read only with a link id, a key and a time, and kept earliest first', async () => {
+    const link = await linkId(crypto, 'secret')
+    const approve = { kind: 'approve', link, asker: friend, asked: 7 } as const
+    const decline = { ...approve, kind: 'decline' } as const
+    expect(
+      readOp((await raw(first, { ...approve, friend: undefined, name: undefined })) as never),
+    ).toEqual(approve)
+    expect(
+      readOp(
+        (await raw(first, {
+          ...approve,
+          link: 'secret',
+          friend: undefined,
+          name: undefined,
+        })) as never,
+      ),
+    ).toBeUndefined()
+    expect(
+      readOp(
+        (await raw(first, { ...approve, asked: 0, friend: undefined, name: undefined })) as never,
+      ),
+    ).toBeUndefined()
+    // The phone approves, then the laptop, seeing it, declines: the approval is first.
+    let log = emptySharedLog(identity)
+    log = (await write(log, phone, approve, 10)).log
+    log = (await write(log, laptop, decline, 10)).log
+    const decided = foldShared(log, everyone).decisions.get(requestKey(approve))
+    expect(decided?.map((d) => [d.kind, d.device])).toEqual([
+      ['approve', phone.id],
+      ['decline', laptop.id],
+    ])
   })
 })

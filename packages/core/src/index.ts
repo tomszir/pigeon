@@ -319,6 +319,7 @@ export {
   appendShared,
   blockOps,
   heldFriendships,
+  linkId,
   newIncarnation,
   OLD_INCARNATION_CONTEXT,
   oldIncarnation,
@@ -331,15 +332,18 @@ export type { SettingKey, SharedEntry, SharedKind, SharedOp } from './shared-log
 export {
   INCARNATION_BYTES,
   isIncarnation,
+  isLinkId,
+  LINK_ID_BYTES,
   MAX_SHARED_ENTRIES_PER_DEVICE,
   MAX_SHARED_ENTRY_BYTES,
   readOp,
+  requestKey,
   SHARED_ENTRY_CONTEXT,
   STAMP_CAP,
 } from './shared-log/entry.ts'
 export type { Letter as SyncLetter, PeerSync } from './shared-log/exchange.ts'
 export { heardFrom, newPeer, planLetter, SYNC_LETTER_BYTES } from './shared-log/exchange.ts'
-export type { FoldContext, Friendship, SharedView } from './shared-log/fold.ts'
+export type { Decision, FoldContext, Friendship, SharedView } from './shared-log/fold.ts'
 export { foldShared, friendshipsWith } from './shared-log/fold.ts'
 export type { SharedLog, SharedSummary } from './shared-log/log.ts'
 export {

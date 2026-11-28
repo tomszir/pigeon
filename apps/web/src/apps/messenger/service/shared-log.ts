@@ -187,6 +187,11 @@ const viewKey = (view: SharedView): string =>
     view.relay,
     [...view.ended].sort(),
     [...view.said].sort(),
+    [...view.decisions]
+      .map(
+        ([key, list]) => `${key}:${list.map((d) => `${d.kind}/${d.device}/${d.stamp}`).join(',')}`,
+      )
+      .sort(),
   ])
 
 /** `body` with a `pad` that brings its JSON to the next of `SYNC_PADS`, or as it is past them. */

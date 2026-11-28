@@ -8,8 +8,12 @@
 // leaves it. The link names that device and its end, and whoever opens it takes cards and answers
 // of every kind from that device alone, and asks through it only before the end. So a device taken off
 // your list can do nothing through your other devices' links, and its own stop at their end,
-// within a week; nothing is closed when a device is removed. Your other devices hear of your
-// links in the self mailbox, only to say how many are open elsewhere.
+// within a week; nothing is closed when a device is removed.
+//
+// Your other devices hear of your links in the self mailbox, with who asked through each, and may
+// approve or decline a request there, as an entry in your shared log. This device, the link's
+// maker, carries out the first decision from a device on its list when it acts, through its own
+// Add or Decline; nobody else answers through its links (0062, option b).
 //
 // Anyone holding a link can put blobs under its card tag, enough to bury the card among them. So
 // its cards are put claimed, with a claim key each link has, which never leaves this device, and
@@ -50,7 +54,9 @@ import {
   type LighthouseAddress,
   type LighthouseClient,
   linkFingerprint,
+  linkId,
   linkMaker,
+  MAX_HANDLE_LENGTH,
   MAX_INVITE_REQUEST_BYTES,
   MAX_INVITE_REQUESTS_PER_DAY,
   MAX_MAIL_MS,
@@ -148,7 +154,23 @@ export interface OwnLink {
   readonly closing?: boolean | undefined
 }
 
-/** A link another of your devices made, as it last said. */
+/** Someone who asked through a link, as its maker tells your other devices: no reply secrets. */
+export interface SharedRequest {
+  readonly identity: PeerId
+  readonly name: string
+  readonly fingerprint: string
+  /** When the maker got the request: with the link and who asked, what a decision names. */
+  readonly at: number
+  readonly state: LinkRequest['state']
+}
+
+/** Requests one link tells your other devices of at most, the newest. */
+export const MAX_SHARED_REQUESTS = 20
+
+/** The most the requests of every link take in your devices' news, so it always fits a letter. */
+export const SHARED_REQUESTS_BYTES = 16_000
+
+/** A link another device of yours made, as it last said. */
 export interface OtherLink {
   readonly secret: string
   readonly owner: PeerId
@@ -156,6 +178,25 @@ export interface OtherLink {
   readonly uses: number
   readonly used: number
   readonly open: boolean
+  readonly requests: readonly SharedRequest[]
+  /** Its id in decisions (`linkId`), worked out here when it arrives; never sent. */
+  readonly id?: string | undefined
+}
+
+const isSharedRequest = (value: unknown): value is SharedRequest => {
+  if (typeof value !== 'object' || value === null) return false
+  const r = value as SharedRequest
+  return (
+    typeof r.identity === 'string' &&
+    isPeerId(r.identity) &&
+    typeof r.name === 'string' &&
+    r.name.length <= MAX_HANDLE_LENGTH &&
+    typeof r.fingerprint === 'string' &&
+    r.fingerprint.length <= 64 &&
+    Number.isSafeInteger(r.at) &&
+    r.at >= 1 &&
+    REQUEST_STATES.has(r.state)
+  )
 }
 
 /** A request this device sent through someone's link, waiting for their answer. */
@@ -266,6 +307,8 @@ export interface InviteLinksDeps {
   readonly friendRecipient: (id: PeerId) => Promise<Recipient | undefined>
   /** Your links changed: tell your other devices. */
   readonly changed: () => void
+  /** Whether a device is another of yours, on your list now. */
+  readonly isOwnOther: (device: PeerId) => boolean
   /**
    * A friend's device log, newer than yours perhaps, from an answer to a request: merged into
    * the one kept for them, so a device it took off their list stops counting.
@@ -327,7 +370,10 @@ export function isOtherLink(value: unknown): value is OtherLink {
     Number.isSafeInteger(l.expires) &&
     Number.isSafeInteger(l.uses) &&
     Number.isSafeInteger(l.used) &&
-    typeof l.open === 'boolean'
+    typeof l.open === 'boolean' &&
+    Array.isArray(l.requests) &&
+    l.requests.length <= MAX_SHARED_REQUESTS &&
+    l.requests.every(isSharedRequest)
   )
 }
 
@@ -753,11 +799,20 @@ export async function loadInviteLinks(deps: InviteLinksDeps) {
           }))
           return { to: view, body: { answer: 'busy' }, kept: false }
         }
-        // New, or asking again after a decline: waiting for you.
-        await updateLink(link.secret, (other) => ({
-          ...other,
-          requests: [...other.requests.filter((r) => r.identity !== sender), { ...view, replies }],
-        }))
+        // New, or asking again after a decline: waiting for you, and shown on your other devices.
+        // Dated by this device, later than the one it replaces, never by the asker: a decision
+        // names the request by it, so one made on an earlier request never applies to this.
+        await updateLink(link.secret, (other) => {
+          const before = other.requests.find((r) => r.identity === sender)?.at ?? 0
+          return {
+            ...other,
+            requests: [
+              ...other.requests.filter((r) => r.identity !== sender),
+              { ...view, replies, at: Math.max(now(), before + 1) },
+            ],
+          }
+        })
+        deps.changed()
         return undefined
       },
     )
@@ -1002,6 +1057,8 @@ export async function loadInviteLinks(deps: InviteLinksDeps) {
       if (closed === undefined) return
       deps.changed()
       await answerWaiting(closed)
+      // What's closed now, too, for your other devices.
+      deps.changed()
     },
 
     /** Adds whoever asked through `secret`'s link, if it still has places and time. */
@@ -1045,7 +1102,9 @@ export async function loadInviteLinks(deps: InviteLinksDeps) {
         }))
         return found
       })
-      if (request !== undefined) await answer(request, secret, { answer: 'declined' }, false)
+      if (request === undefined) return
+      deps.changed()
+      await answer(request, secret, { answer: 'declined' }, false)
     },
 
     /** Looks up someone's link: their card, checked, or why there's nothing to ask. */
@@ -1202,31 +1261,78 @@ export async function loadInviteLinks(deps: InviteLinksDeps) {
       }),
 
     /**
-     * Your links, for your other devices to say how many are open elsewhere: what they are, never
-     * what takes their cards down or claims them.
+     * Your links, for your other devices to show with who asked: what they are, never what takes
+     * their cards down or claims them, and never where an asker waits for the answer.
      */
     shared(): readonly OtherLink[] {
-      return links().map((link) => ({
+      const bare = links().map((link) => ({
         secret: link.secret,
         owner: deps.signer.id,
         expires: link.expires,
         uses: link.uses,
         used: link.used,
         open: link.open,
+        requests: [] as SharedRequest[],
       }))
+      // Requests within `SHARED_REQUESTS_BYTES` across every link, so the news always fits one
+      // letter: those still waiting first, then the newest; at most `MAX_SHARED_REQUESTS` a link.
+      const all = links()
+        .flatMap((link, i) => link.requests.map((request) => ({ i, request })))
+        .sort(
+          (a, b) =>
+            Number(b.request.state === 'waiting') - Number(a.request.state === 'waiting') ||
+            b.request.at - a.request.at,
+        )
+      let bytes = 0
+      for (const { i, request } of all) {
+        const into = bare[i]
+        if (into === undefined || into.requests.length >= MAX_SHARED_REQUESTS) continue
+        const { identity, name, fingerprint, at, state } = request
+        const shared = { identity, name: name.slice(0, MAX_HANDLE_LENGTH), fingerprint, at, state }
+        const size = JSON.stringify(shared).length + 1
+        if (bytes + size > SHARED_REQUESTS_BYTES) break
+        into.requests.push(shared)
+        bytes += size
+      }
+      return bare
+    },
+
+    /**
+     * Carries out what your other devices decided on requests through this device's links:
+     * `decide` says, for a request still waiting, the decision to act on, if any. Each is answered
+     * once, through Add or Decline here; one no longer waiting is never answered again.
+     */
+    async carryOut(
+      decide: (secret: string, request: LinkRequest) => Promise<'approve' | 'decline' | undefined>,
+    ) {
+      if (!deps.active()) return
+      for (const link of links())
+        for (const request of link.requests) {
+          if (request.state !== 'waiting') continue
+          const kind = await decide(link.secret, request)
+          if (kind === 'approve') await api.approve(link.secret, request.identity)
+          else if (kind === 'decline') await api.decline(link.secret, request.identity)
+        }
     },
 
     /** Links another device of yours said, from the device that made them. */
     async takeShared(from: PeerId, list: readonly OtherLink[]) {
       const at = now()
-      const theirs = list.filter((link) => link.owner === from && link.expires > at)
+      const theirs = await Promise.all(
+        list
+          .filter((link) => link.owner === from && link.expires > at)
+          .map(async ({ id: _id, ...link }) => ({
+            ...link,
+            id: await linkId(deps.crypto, link.secret),
+          })),
+      )
       const kept = others.filter((link) => link.owner !== from && link.expires > at)
       others = [...kept, ...theirs]
       if (!deps.stopped()) await store.set(KEYS.others, others)
     },
 
-    /** Links your other devices made. */
-    elsewhere: (): readonly OtherLink[] => others,
+    /** Links your other devices on your list made: one a removed device made is never shown. */
+    elsewhere: (): readonly OtherLink[] => others.filter((link) => deps.isOwnOther(link.owner)),
   }
   return api
 }

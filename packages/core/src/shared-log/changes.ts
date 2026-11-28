@@ -6,6 +6,8 @@ import type { Crypto, Signer } from '../identity/crypto.ts'
 import type { PeerId } from '../identity/identity.ts'
 import {
   INCARNATION_BYTES,
+  LINK_ID_BYTES,
+  LINK_ID_CONTEXT,
   MAX_SHARED_ENTRIES_PER_DEVICE,
   type SharedEntry,
   type SharedOp,
@@ -135,4 +137,13 @@ export async function oldIncarnation(
 ): Promise<string> {
   const digest = await crypto.sha256(utf8Encode(OLD_INCARNATION_CONTEXT + friend))
   return base32Encode(digest.slice(0, INCARNATION_BYTES))
+}
+
+/**
+ * A link's id in decisions: the first `LINK_ID_BYTES` of SHA-256 of the context and its secret,
+ * so your devices can name a link without the secret ever going into an entry.
+ */
+export async function linkId(crypto: Pick<Crypto, 'sha256'>, secret: string): Promise<string> {
+  const digest = await crypto.sha256(utf8Encode(LINK_ID_CONTEXT + secret))
+  return base32Encode(digest.slice(0, LINK_ID_BYTES))
 }

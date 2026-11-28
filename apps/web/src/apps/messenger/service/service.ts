@@ -46,6 +46,7 @@ import {
   type LiveCode,
   type LogEntry,
   laterMark,
+  linkId,
   MAX_HANDLE_LENGTH,
   MAX_PERSONAL_MESSAGE_LENGTH,
   MAX_WRONG_TRIES,
@@ -72,6 +73,7 @@ import {
   readRekey,
   rekeyBody,
   removalsOf,
+  requestKey,
   type SealCrypto,
   type Sealer,
   type SharedOp,
@@ -633,6 +635,8 @@ export async function createMessenger(deps: MessengerDeps) {
     await replaceOldSecrets()
     // What your other devices may lack, now that what they sent has been taken.
     await sharedLog.flush()
+    // Decisions your other devices made on requests that came through this device's links.
+    await carryOutDecisions()
     // What waits to be mailed to friends who are away: written before a close, or held back.
     for (const view of friendList()) void letters?.resume(view.id).catch(() => undefined)
     // A farewell every device of theirs has a receipt for was heard: nothing more to say.
@@ -746,6 +750,9 @@ export async function createMessenger(deps: MessengerDeps) {
     announce: () => selfSession?.announceSync(),
     onChange: async (view) => {
       await dataSync.apply(view)
+      // A decision on a request through one of this device's links: carried out, not awaited,
+      // as answering may write to the log this change is still in.
+      if (view.decisions.size > 0) void carryOutDecisions().catch(() => undefined)
       // A friendship whose card waited for its add may show now: not awaited, as taking it
       // starts the friend's session, which may write to the log this change is still in.
       if (waitingCards.size > 0) void takeCards([...waitingCards.values()]).catch(() => undefined)
@@ -836,6 +843,30 @@ export async function createMessenger(deps: MessengerDeps) {
       }
     }
   }
+  /**
+   * What your devices decided on requests through this device's links, carried out here, the
+   * link's maker: for each request still waiting, the earliest decision from a device on your
+   * list now (this one or another). One from a device removed since lapses.
+   */
+  let carrying: Promise<void> = Promise.resolve()
+  function carryOutDecisions(): Promise<void> {
+    const run = async () => {
+      const decisions = sharedLog.view().decisions
+      if (decisions.size === 0) return
+      await inviteLinks?.carryOut(async (secret, request) => {
+        const link = await linkId(crypto, secret)
+        const list = decisions.get(requestKey({ link, asker: request.identity, asked: request.at }))
+        const first = list?.find(
+          (decision) => decision.device === signer.id || devices.isOwnOther(decision.device),
+        )
+        return first?.kind
+      })
+    }
+    const next = carrying.then(run, run)
+    carrying = next.catch(() => undefined)
+    return next
+  }
+
   /** The friendship a friend record holds a pair secret for, if any. */
   function heldInc(view: FriendRecord): string | undefined {
     return view.inc !== undefined && view.secret !== undefined ? view.inc : undefined
@@ -1928,6 +1959,7 @@ export async function createMessenger(deps: MessengerDeps) {
       befriend: befriendByLink,
       friendRecipient: (id) => recipient(id, friendMailSecret(id)),
       changed: () => tellOwnDevices(),
+      isOwnOther: (device) => devices.isOwnOther(device),
       friendLogHeard: async (id, log) => {
         if (friend(id) === undefined) return
         await devices.loadFriend(id)
@@ -2655,6 +2687,31 @@ export async function createMessenger(deps: MessengerDeps) {
       inviteLinks?.approve(secret, identity) ?? Promise.resolve(false),
     declineRequest: (secret: string, identity: PeerId) =>
       inviteLinks?.decline(secret, identity) ?? Promise.resolve(),
+    /**
+     * Decides on a request through a link another device of yours made: written to your shared
+     * log, for that device to carry out when it next runs.
+     */
+    async decideElsewhere(
+      secret: string,
+      identity: PeerId,
+      at: number,
+      kind: 'approve' | 'decline',
+    ): Promise<boolean> {
+      const link = inviteLinks?.elsewhere().find((other) => other.secret === secret)
+      const request = link?.requests.find((r) => r.identity === identity && r.at === at)
+      if (link === undefined || request?.state !== 'waiting') return false
+      await sharedLog.write([
+        { kind, link: await linkId(crypto, secret), asker: identity, asked: at },
+      ])
+      return true
+    },
+    /** What your devices decided on a request through a link of `id`, if anything yet. */
+    decisionOn: (id: string, identity: PeerId, at: number): 'approve' | 'decline' | undefined =>
+      sharedLog
+        .view()
+        .decisions.get(requestKey({ link: id, asker: identity, asked: at }))
+        ?.find((decision) => decision.device === signer.id || devices.isOwnOther(decision.device))
+        ?.kind,
     /** Looks up someone's invite link at the Lighthouses. */
     openInviteLink: (text: string): Promise<OpenedLink> =>
       inviteLinks?.open(text) ??

@@ -1,7 +1,8 @@
 import { base32Encode, emptyDeviceLog, type LighthouseAddress } from '@pigeon/core'
 import { fakeSigner } from '@pigeon/core/testing'
 import { describe, expect, it } from 'vitest'
-import { readSelfNews, selfNewsBody } from './self-mail.ts'
+import { MAX_SHARED_REQUESTS, type OtherLink, SHARED_REQUESTS_BYTES } from './invite-links.ts'
+import { MAX_SELF_INVITES, readSelfNews, selfNewsBody } from './self-mail.ts'
 
 const rook = fakeSigner('rook').id
 const address: LighthouseAddress = { id: fakeSigner('lh').id, name: 'Loft', url: 'wss://lh.test/' }
@@ -48,10 +49,43 @@ describe('self mail', () => {
       uses: 5,
       used: 0,
       open: true,
+      requests: [],
     }
     const news = { log: emptyDeviceLog(rook), keys: [], invites: [link] }
     expect(readSelfNews(rook, selfNewsBody(news))?.invites).toEqual([link])
     const off = { ...news, invites: [{ ...link, uses: 'five' }, link] }
     expect(readSelfNews(rook, selfNewsBody(off as never))?.invites).toEqual([link])
+  })
+})
+
+describe('your links in the news', () => {
+  it('fit one sealed letter with every link full of requests, within their budget', () => {
+    const rook = fakeSigner('news:rook').id
+    const asker = fakeSigner('news:asker').id
+    const request = {
+      identity: asker,
+      name: 'n'.repeat(32),
+      fingerprint: '7f3a 91c2 04be d817',
+      at: 1_795_000_000_000,
+      state: 'waiting' as const,
+    }
+    const perRequest = JSON.stringify(request).length + 1
+    let budget = SHARED_REQUESTS_BYTES
+    const invites: OtherLink[] = Array.from({ length: MAX_SELF_INVITES }, (_, i) => {
+      const fits = Math.max(0, Math.min(MAX_SHARED_REQUESTS, Math.floor(budget / perRequest)))
+      budget -= fits * perRequest
+      return {
+        secret: base32Encode(new Uint8Array(16).fill(i + 1)),
+        owner: rook,
+        expires: 1_795_000_000_000,
+        uses: 25,
+        used: 3,
+        open: true,
+        requests: Array.from({ length: fits }, (_, k) => ({ ...request, at: request.at + k })),
+      }
+    })
+    const body = selfNewsBody({ log: emptyDeviceLog(rook), keys: [], invites })
+    // A sealed letter takes about 44 KB of plaintext; the device log and keys need the rest.
+    expect(JSON.stringify(body).length).toBeLessThan(32_000)
   })
 })

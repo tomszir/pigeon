@@ -37,6 +37,19 @@ export const MAX_SHARED_ENTRIES_PER_DEVICE = 10_000
  */
 export const STAMP_CAP: number = 2 ** 53 - 2 ** 32
 
+/** Bytes in a link's id: the start of SHA-256 of what names it and its secret. */
+export const LINK_ID_BYTES = 16
+
+/** What a link's id is taken from, before its secret. */
+export const LINK_ID_CONTEXT = 'pigeon/your-data/v1/link/'
+
+/** One request through one link, as decisions name it. */
+export const requestKey = (op: {
+  readonly link: string
+  readonly asker: PeerId
+  readonly asked: number
+}): string => `${op.link}/${op.asker}/${op.asked}`
+
 /** Random bytes in an incarnation id: one friendship with one friend, from pairing to its end. */
 export const INCARNATION_BYTES = 16
 
@@ -69,6 +82,16 @@ export type SharedOp =
       readonly name?: string
     }
   | { readonly kind: 'setting'; readonly key: SettingKey; readonly value: boolean }
+  /**
+   * A decision on a request through one of your links, for the link's maker to carry out: the
+   * link (`linkId` of its secret, never the secret), who asked, and when the maker got the request.
+   */
+  | {
+      readonly kind: 'approve' | 'decline'
+      readonly link: string
+      readonly asker: PeerId
+      readonly asked: number
+    }
 
 export type SharedKind = SharedOp['kind']
 
@@ -92,6 +115,13 @@ const isCount = (value: unknown, max: number): value is number =>
 
 const isStamp = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 1
+
+/** A link id as written: `LINK_ID_BYTES` bytes, base32, in its one spelling. */
+export function isLinkId(value: unknown): value is string {
+  if (typeof value !== 'string') return false
+  const bytes = base32DecodeExact(value)
+  return bytes.ok && bytes.value.length === LINK_ID_BYTES && base32Encode(bytes.value) === value
+}
 
 /** An incarnation id as written: `INCARNATION_BYTES` bytes, base32, in its one spelling. */
 export function isIncarnation(value: unknown): value is string {
@@ -118,6 +148,8 @@ const FIELDS: Readonly<Record<SharedKind, readonly string[]>> = {
   mute: ['friend', 'until'],
   block: ['friend', 'on', 'name'],
   setting: ['key', 'value'],
+  approve: ['link', 'asker', 'asked'],
+  decline: ['link', 'asker', 'asked'],
 }
 const COMMON = ['v', 'identity', 'device', 'n', 'stamp', 'kind', 'sig']
 
@@ -183,6 +215,13 @@ function readKnown(entry: SharedEntry): SharedOp | undefined {
       return entry['key'] === 'relay' && typeof entry['value'] === 'boolean'
         ? { kind, key: 'relay', value: entry['value'] }
         : undefined
+    case 'approve':
+    case 'decline': {
+      const { link, asker, asked } = entry
+      return isLinkId(link) && isPeer(asker) && isStamp(asked)
+        ? { kind, link, asker, asked }
+        : undefined
+    }
   }
 }
 
@@ -285,6 +324,9 @@ export function subjectOf(op: SharedOp): string {
   switch (op.kind) {
     case 'setting':
       return `setting:${op.key}`
+    case 'approve':
+    case 'decline':
+      return `request:${requestKey(op)}`
     default:
       return `friend:${op.friend}`
   }

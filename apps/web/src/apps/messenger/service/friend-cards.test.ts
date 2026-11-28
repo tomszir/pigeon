@@ -57,6 +57,7 @@ const view = (shown: readonly Friendship[], ended: readonly string[] = []): Shar
   blocked: new Map(),
   relay: false,
   said: new Set(),
+  decisions: new Map(),
 })
 
 describe('a friend card', () => {

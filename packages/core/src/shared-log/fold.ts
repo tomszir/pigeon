@@ -15,7 +15,7 @@
 //   counts, as its own word.
 import type { Removal } from '../devices/device-log.ts'
 import type { PeerId } from '../identity/identity.ts'
-import { readOp, type SharedEntry, type SharedOp, STAMP_CAP } from './entry.ts'
+import { readOp, requestKey, type SharedEntry, type SharedOp, STAMP_CAP } from './entry.ts'
 import type { SharedLog } from './log.ts'
 
 /** What a device knows of your device log that the fold needs. */
@@ -51,6 +51,19 @@ export interface SharedView {
    * `block:<friend>`, `setting:relay`), so an unset value is told apart from one nobody set.
    */
   readonly said: ReadonlySet<string>
+  /**
+   * Every counting decision on each request through your links (`requestKey`), earliest first by
+   * stamp, device and number. The maker carries out the first whose device is on its list when it
+   * acts, so which device made it is kept.
+   */
+  readonly decisions: ReadonlyMap<string, readonly Decision[]>
+}
+
+/** An approve or decline, and the device that made it. */
+export interface Decision {
+  readonly kind: 'approve' | 'decline'
+  readonly device: PeerId
+  readonly stamp: number
 }
 
 /** Which of two entries is later: stamp, then device, then number. */
@@ -136,7 +149,22 @@ export function foldShared(log: SharedLog, context: FoldContext): SharedView {
       shownEntry.set(friend, entry)
     }
   }
+  const decided = new Map<string, { entry: SharedEntry; kind: 'approve' | 'decline' }[]>()
+  for (const { entry, op } of entries) {
+    if (op.kind !== 'approve' && op.kind !== 'decline') continue
+    const key = requestKey(op)
+    decided.set(key, [...(decided.get(key) ?? []), { entry, kind: op.kind }])
+  }
+  const decisions = new Map<string, readonly Decision[]>()
+  for (const [key, list] of decided)
+    decisions.set(
+      key,
+      list
+        .sort((a, b) => (later(a.entry, b.entry) ? 1 : -1))
+        .map(({ entry, kind }) => ({ kind, device: entry.device, stamp: entry.stamp })),
+    )
   return {
+    decisions,
     friendships,
     shown,
     ended,

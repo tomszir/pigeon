@@ -51,6 +51,7 @@ A model of the design and its alternatives, `verification/models/device-sync/`, 
   - **Renewing what a removed device may have read:** for secrets moved by rounds, the writer's `renew` and the `begun` rule, as before. For secrets carried by cards, each card's `knows` (the removals every letter on its way had heard of), which the writer renews against. The marker is kept per secret, unsigned, since cards travel only between your own devices.
   - **Not built:** signed first secrets chosen earliest-first, removal markers signed into every proposal, and the whole chain per friendship. See the residuals below.
   - **Friends from before the shared log** are added on every device (the union), not listed for the person to settle.
+- **As built, links option (b):** the maker tells your other devices its links and who asked through each, in the self mailbox, rather than as `link`, `request` and `answer` entries. It's the same single-writer data, newest wins, and it doesn't grow the log, which keeps entries for good. Only the decisions are entries (`approve`, `decline`), naming the link by an id from its secret. The maker carries out the earliest decision from a device on its list when it acts, once per request.
 
 ## Consequences
 
