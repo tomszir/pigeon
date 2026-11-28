@@ -167,9 +167,25 @@ export async function sealBell(
 
 /**
  * The worker's checks on a push's bytes, in the order of the table above. A pure function: it
- * says what to show, and the caller shows it, counts junk, and records `key` as shown.
+ * says what to show, and the caller shows it, counts junk, and records `key` as shown. It always
+ * gives a verdict, since every push must show something: a bell whose values can't be read (an
+ * `at` past the last date, a number past what a double holds) is junk, never a throw.
  */
 export async function checkBell(
+  crypto: Crypto,
+  seal: SealCrypto,
+  sealer: Sealer,
+  bytes: Uint8Array,
+  context: BellContext,
+): Promise<BellVerdict> {
+  try {
+    return await verdictOf(crypto, seal, sealer, bytes, context)
+  } catch {
+    return { show: 'junk', why: 'malformed' }
+  }
+}
+
+async function verdictOf(
   crypto: Crypto,
   seal: SealCrypto,
   sealer: Sealer,

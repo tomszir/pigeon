@@ -148,6 +148,40 @@ describe('the worker’s checks on a bell', () => {
     expect(verdict).toEqual({ show: 'junk', why: 'to' })
   })
 
+  it('a bell whose values can’t be read is junk, never a throw', async () => {
+    // An `at` past the last date a clock can show.
+    const late = await sealMail(
+      seal,
+      tomsPhone,
+      {
+        kind: 'bell',
+        sender: toms.id,
+        to: mika.id,
+        date: '2026-11-28',
+        id: 'bell-0001',
+        head: { epoch: 0, seq: 1 },
+        at: 9e15,
+        body: { ...ring },
+      },
+      [await bindSealingKey(mikaPhone.signer, mikaPhone.sealer)],
+    )
+    if (!late.ok) throw new Error(late.error)
+    const lateBytes = base64Decode(late.value.blob)
+    if (!lateBytes.ok) throw new Error('bad blob')
+    expect(await check(lateBytes.value)).toEqual({ show: 'junk', why: 'malformed' })
+    // A number past what a double holds, written into the sealed letter.
+    const overflowing: SealCrypto = {
+      ...seal,
+      seal: (key, data) => {
+        const text = utf8Decode(data)
+        const swapped = text.ok ? utf8Encode(text.value.replace('"huge"', '1e999')) : data
+        return seal.seal(key, swapped)
+      },
+    }
+    const huge = await bell({ seal: overflowing, ring: { ...ring, space: 'huge' } })
+    expect(await check(huge)).toEqual({ show: 'junk', why: 'malformed' })
+  })
+
   it('a bad signature is junk', async () => {
     const forger: Signer = { id: tomsPhone.id, sign: fakeSigner('forger').sign }
     expect(await check(await bell({ signer: forger }))).toEqual({ show: 'junk', why: 'signature' })

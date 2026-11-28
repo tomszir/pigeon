@@ -937,6 +937,7 @@ A `mail:bell` letter that a put carries for the recipient's service worker to sa
 - `to` is the recipient's identity, `date` the UTC date of `at`, and the bell's own `id` is random. A letter put again carries a new bell with the same body.
 - Carried on each put of a `letter` to a friend and of an `invite` request. Never on a receipt, `self`, `sync`, `rekey`, `farewell` or `invite-answer`, or on a letter's copy to your own devices.
 - One bell for every Lighthouse a put goes to, so a device pushed by two shows them as one.
+- Only a put sealed to every device the recipient lists rings. A letter put again for the devices still waiting carries none, since the devices that receipted it would be pushed a bell they can't open.
 - A Lighthouse from before push passes over `bell` and stores the blob. One that calls a put with `bell` malformed is put to again without it, so mail never depends on a bell.
 - The worker's checks (`checkBell`), in order:
 

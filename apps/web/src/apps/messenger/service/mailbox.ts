@@ -263,7 +263,10 @@ export function createMailbox(deps: MailboxDeps): Mailbox {
     const tag = await tagFor(crypto, to.tags, to.secret, to.identity, date)
     if (tag === undefined) return stored
     const drops = await dropHashes(crypto, sealed.value)
-    const ring = ringFor(kind, id, body, to)
+    // Only a put sealed to every device it lists rings: a put again for the devices still
+    // waiting would push a bell the others can't open, which their workers count as junk.
+    const everyone = to.keys.every((key) => devices.some((device) => device.device === key.device))
+    const ring = everyone ? ringFor(kind, id, body, to) : undefined
     // One bell for every Lighthouse, so a device pushed by two shows them as one.
     const bell =
       ring === undefined

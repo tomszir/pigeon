@@ -869,6 +869,37 @@ describe('bells (ADR-0068)', () => {
     expect(again).toMatchObject({ show: 'name', key: first.key, repeat: true })
   })
 
+  it('rings no put again that leaves out a device which already has the letter', async () => {
+    const puts: Extract<LighthouseRequest, { type: 'put' }>[] = []
+    const { address, device, recipient, tick } = setup({ puts })
+    const rook = device('rook-laptop', 'rook')
+    const phone = device('mika-phone', 'mika')
+    const laptop = device('mika-laptop', 'mika')
+    const toMika = await recipient(phone, 'mika')
+    const both = { ...toMika, keys: [...toMika.keys, ...(await recipient(laptop, 'mika')).keys] }
+    await rook.mailbox.send('letter', both, letterBody)
+    // The phone takes it and receipts it; the laptop stays closed.
+    const toRook = await recipient(rook, 'rook')
+    await phone.mailbox.fetch(
+      [address],
+      [{ sender: toRook.identity, secret, kinds: ['letter'], replyTo: toRook }],
+      async () => true,
+    )
+    await rook.mailbox.fetch(
+      [address],
+      [{ sender: toMika.identity, secret, kinds: ['receipt'] }],
+      async () => true,
+    )
+    tick(RESEND_AFTER_MS + 1)
+    await rook.mailbox.resend()
+    // The first put rings; the put again, sealed to the laptop alone, doesn't.
+    const again = puts.at(-1)
+    expect(puts[0]?.bell).toBeDefined()
+    expect(again?.blob).not.toBe(puts[0]?.blob)
+    expect(again?.drops).toHaveLength(1)
+    expect(again?.bell).toBeUndefined()
+  })
+
   it('rings a request through an invite link, as plain text', async () => {
     const puts: Extract<LighthouseRequest, { type: 'put' }>[] = []
     const { device, recipient, seal } = setup({ puts })

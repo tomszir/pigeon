@@ -1,0 +1,17 @@
+defect: a put again for the devices still waiting rings, so the devices that receipted it are pushed a bell they can't open
+test: apps/web src/apps/messenger/service/mailbox.test.ts
+expect: rings no put again that leaves out a device
+
+diff --git i/apps/web/src/apps/messenger/service/mailbox.ts w/apps/web/src/apps/messenger/service/mailbox.ts
+index c8133de..7782b6f 100644
+--- i/apps/web/src/apps/messenger/service/mailbox.ts
++++ w/apps/web/src/apps/messenger/service/mailbox.ts
+@@ -266,7 +266,7 @@ export function createMailbox(deps: MailboxDeps): Mailbox {
+     // Only a put sealed to every device it lists rings: a put again for the devices still
+     // waiting would push a bell the others can't open, which their workers count as junk.
+     const everyone = to.keys.every((key) => devices.some((device) => device.device === key.device))
+-    const ring = everyone ? ringFor(kind, id, body, to) : undefined
++    const ring = ringFor(kind, id, body, to)
+     // One bell for every Lighthouse, so a device pushed by two shows them as one.
+     const bell =
+       ring === undefined
