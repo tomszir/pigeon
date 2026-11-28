@@ -1912,16 +1912,19 @@ export async function createMessenger(deps: MessengerDeps) {
   /**
    * Friends from before your devices shared a log get the incarnation every device derives from
    * their id, and an add, so your other devices learn of them and can be sent their cards. One
-   * the log already ended is left to be removed as any ended friendship is.
+   * the log already ended is left to be removed as any ended friendship is. Checked at every
+   * start, not once: an add written while this device read as removed was never kept (#287).
    */
   async function nameOldFriendships() {
-    const old = friendList().filter((view) => view.inc === undefined)
-    if (old.length === 0) return
     const view = sharedLog.view()
     const ops: SharedOp[] = []
-    for (const record of old) {
+    let named = false
+    for (const record of friendList()) {
       const inc = await oldIncarnation(crypto, record.id)
-      setState('friends', record.id, 'inc', inc)
+      if (record.inc === undefined) {
+        setState('friends', record.id, 'inc', inc)
+        named = true
+      } else if (record.inc !== inc) continue
       if (!view.friendships.has(inc) && !view.ended.has(inc))
         ops.push({
           kind: 'add',
@@ -1930,7 +1933,7 @@ export async function createMessenger(deps: MessengerDeps) {
           name: cleanHandle(record.handle).slice(0, MAX_HANDLE_LENGTH),
         })
     }
-    await saveFriends()
+    if (named) await saveFriends()
     if (ops.length > 0) await sharedLog.write(ops).catch(() => undefined)
   }
 
