@@ -6,14 +6,21 @@ import {
   appendMessage,
   batchEntries,
   type ChatLog,
+  compareMarks,
   emptyLog,
   isLogEntry,
+  isReadMark,
   type LogEntry,
+  laterMark,
   MAX_LAMPORT_LEAD,
+  markOf,
   mergeEntries,
   missingFrom,
+  newestMark,
+  readLogSummary,
   sameEntry,
   summarize,
+  unreadAfter,
 } from './chat-log.ts'
 
 const rook = fakeSigner('rook')
@@ -241,4 +248,37 @@ it('knows two copies as the same entry by content and signature bytes', async ()
   expect(sameEntry({ ...entry }, entry)).toBe(true)
   expect(sameEntry({ ...entry, text: 'other' }, entry)).toBe(false)
   expect(sameEntry({ ...entry, sig: 'not base32!' }, entry)).toBe(false)
+})
+
+describe('a read mark', () => {
+  it('orders as the chat does, the later one winning', async () => {
+    const rook = fakeSigner('marks:rook')
+    const mika = fakeSigner('marks:mika')
+    let log = emptyLog('pair:marks')
+    for (const [signer, text] of [
+      [rook, 'one'],
+      [mika, 'two'],
+      [mika, 'three'],
+    ] as const)
+      log = (await appendMessage(log, signer, text, 0)).log
+    const [first, second, third] = log.entries as [LogEntry, LogEntry, LogEntry]
+    expect(compareMarks(markOf(first), markOf(second))).toBeLessThan(0)
+    expect(laterMark(markOf(third), markOf(first))).toEqual(markOf(third))
+    expect(laterMark(undefined, markOf(first))).toEqual(markOf(first))
+    expect(newestMark(log)).toEqual(markOf(third))
+    const mine = (author: string) => author === rook.id
+    // Their messages after the mark are unread; yours never are.
+    expect(unreadAfter(log, undefined, mine)).toBe(2)
+    expect(unreadAfter(log, markOf(second), mine)).toBe(1)
+    expect(unreadAfter(log, markOf(third), mine)).toBe(0)
+  })
+
+  it('is read from elsewhere only in its shape', () => {
+    expect(isReadMark({ lamport: 3, author: 'abc', seq: 1 })).toBe(true)
+    expect(isReadMark({ lamport: -1, author: 'abc', seq: 1 })).toBe(false)
+    expect(isReadMark({ lamport: 3, author: '', seq: 1 })).toBe(false)
+    expect(isReadMark({ lamport: 3, author: 'abc', seq: 0 })).toBe(false)
+    expect(readLogSummary({ a: 3, b: -1, c: 1.5, d: 'x' })).toEqual({ a: 3 })
+    expect(readLogSummary('nonsense')).toEqual({})
+  })
 })

@@ -33,7 +33,6 @@ function harness(meanwhile: (chat: ChatLog) => Promise<ChatLog> = async (chat) =
     chat: () => chat,
     connected: () => false,
     recipient: async () => undefined,
-    ownDevices: async () => undefined,
     takeEntries: async (_friend, entries) => {
       chat = await meanwhile(chat)
       chat = await mergeEntries(fakeCrypto, chat, entries, authors)
@@ -105,7 +104,6 @@ describe('a letter in flight', () => {
       chat: () => chat,
       connected: () => false,
       recipient: async () => ({ identity: friend.id }) as never,
-      ownDevices: async () => undefined,
       takeEntries: async () => true,
       mailbox: {
         send: async (_kind: unknown, _to: unknown, body: unknown) => {
@@ -143,7 +141,6 @@ describe('a mail check during a letter run', () => {
       chat: () => chat,
       connected: () => false,
       recipient: async () => ({ identity: friend.id }) as never,
-      ownDevices: async () => undefined,
       takeEntries: async () => true,
       mailbox: {
         send: async (_kind: unknown, _to: unknown, body: { entries: readonly LogEntry[] }) => {
@@ -192,7 +189,6 @@ describe('what says they have a message', () => {
       // Their Pigeon is online: what is written goes straight to it.
       connected: () => true,
       recipient: async () => undefined,
-      ownDevices: async () => undefined,
       takeEntries: async () => true,
       mailbox: undefined as never,
     })
@@ -275,7 +271,6 @@ describe('what says they have a message', () => {
         chat: () => log,
         connected: () => true,
         recipient: async () => undefined,
-        ownDevices: async () => undefined,
         takeEntries: async () => true,
         mailbox: undefined as never,
       })
@@ -305,7 +300,6 @@ describe('what says they have a message', () => {
       chat: () => chat,
       connected: () => false,
       recipient: async () => undefined,
-      ownDevices: async () => undefined,
       takeEntries: async () => true,
       mailbox: undefined as never,
     })
@@ -333,7 +327,6 @@ describe('what says they have a message', () => {
       chat: () => chat,
       connected: () => false,
       recipient: async () => ({ identity: friend.id }) as never,
-      ownDevices: async () => undefined,
       takeEntries: async () => true,
       mailbox: undefined as never,
     })

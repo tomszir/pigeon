@@ -187,6 +187,77 @@ export async function mergeEntries(
   return { ...log, entries: [...log.entries, ...added].sort(compare) }
 }
 
+/**
+ * How far a chat has been read: the newest entry the person had in front of them, by the chat's
+ * order (Lamport time, author, sequence). Every entry sorting after it is unread. Your devices
+ * pass marks to each other, and the later one wins, so a message read on one is read on all.
+ */
+export interface ReadMark {
+  readonly lamport: number
+  readonly author: PeerId
+  readonly seq: number
+}
+
+export const markOf = (entry: Pick<LogEntry, 'lamport' | 'author' | 'seq'>): ReadMark => ({
+  lamport: entry.lamport,
+  author: entry.author,
+  seq: entry.seq,
+})
+
+/** Orders marks (and entries) as the chat does. */
+export const compareMarks = (a: ReadMark, b: ReadMark): number =>
+  a.lamport - b.lamport || (a.author < b.author ? -1 : a.author > b.author ? 1 : a.seq - b.seq)
+
+export function isReadMark(value: unknown): value is ReadMark {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const { lamport, author, seq } = value as Record<string, unknown>
+  return (
+    typeof lamport === 'number' &&
+    Number.isSafeInteger(lamport) &&
+    lamport >= 0 &&
+    typeof author === 'string' &&
+    author.length > 0 &&
+    author.length <= 128 &&
+    typeof seq === 'number' &&
+    Number.isSafeInteger(seq) &&
+    seq >= 1
+  )
+}
+
+/** The later of two marks, either of which may be missing. */
+export function laterMark(a: ReadMark | undefined, b: ReadMark | undefined): ReadMark | undefined {
+  if (a === undefined) return b
+  if (b === undefined) return a
+  return compareMarks(a, b) >= 0 ? a : b
+}
+
+/** The newest entry of `log` as a mark: where a chat open in front of you is read to. */
+export function newestMark(log: ChatLog): ReadMark | undefined {
+  const last = log.entries.at(-1)
+  return last === undefined ? undefined : markOf(last)
+}
+
+/** How many entries of `log` that aren't `mine` sort after `mark`: all of them without one. */
+export function unreadAfter(
+  log: ChatLog,
+  mark: ReadMark | undefined,
+  mine: (author: PeerId) => boolean,
+): number {
+  let count = 0
+  for (const entry of log.entries)
+    if (!mine(entry.author) && (mark === undefined || compareMarks(entry, mark) > 0)) count += 1
+  return count
+}
+
+/** A summary from elsewhere: authors with whole numbers of 0 or more, the rest left out. */
+export function readLogSummary(value: unknown): LogSummary {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return {}
+  const out: Record<PeerId, number> = {}
+  for (const [author, seq] of Object.entries(value))
+    if (typeof seq === 'number' && Number.isSafeInteger(seq) && seq >= 0) out[author] = seq
+  return out
+}
+
 /** Splits entries into `log-entries` batches whose entries total at most `maxBytes`. */
 export function batchEntries(
   entries: readonly LogEntry[],

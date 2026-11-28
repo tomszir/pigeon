@@ -164,8 +164,6 @@ export interface LettersDeps {
   readonly connected: (friend: PeerId) => boolean
   /** Who they are to mail, under their pair secret; undefined when they can't be mailed. */
   readonly recipient: (friend: PeerId) => Promise<Recipient | undefined>
-  /** Your own other devices, under the self secret: each letter's copy goes to them. */
-  readonly ownDevices: () => Promise<Recipient | undefined>
   /** Merges entries into the chat with a sync's checks; false when there's no chat to merge into. */
   readonly takeEntries: (friend: PeerId, entries: readonly LogEntry[]) => Promise<boolean>
 }
@@ -175,12 +173,6 @@ export function createLetters(deps: LettersDeps) {
   const known = new Map<PeerId, FriendLetters>()
   const loading = new Map<PeerId, Promise<FriendLetters>>()
   const forgotten = new Set<PeerId>()
-  /**
-   * How far your other devices were sent copies of what you wrote to a friend who couldn't be
-   * mailed (none of their Lighthouses is one this Pigeon may reach). Kept only while it runs: a
-   * restart sends a copy again, which merges as the same entries.
-   */
-  const copied = new Map<PeerId, number>()
   // Bumped on every change, so the chat says each message's way as it changes.
   const [version, bump] = createSignal(0)
   const waiting = new Set<PeerId>()
@@ -267,14 +259,9 @@ export function createLetters(deps: LettersDeps) {
       if (deps.stopped() || forgotten.has(friend) || deps.connected(friend)) return
       const chat = deps.chat(friend)
       const to = await deps.recipient(friend)
-      if (chat === undefined) return
+      if (chat === undefined || to === undefined) return
       let letters = await load(friend)
-      // With nowhere to leave the friend's letter, your other devices still get their copy.
-      const from = Math.max(
-        letters.delivered,
-        stillOut(letters),
-        to === undefined ? (copied.get(friend) ?? 0) : 0,
-      )
+      const from = Math.max(letters.delivered, stillOut(letters))
       const missing = ownEntries(friend).filter((entry) => entry.seq > from)
       const batches = batchEntries(missing, MAX_LETTER_BYTES).flatMap((batch) => {
         const out: (readonly LogEntry[])[] = []
@@ -283,7 +270,7 @@ export function createLetters(deps: LettersDeps) {
         return out
       })
       for (const batch of batches) {
-        if (to !== undefined && outstanding(letters) >= MAX_LETTERS_WAITING) return
+        if (outstanding(letters) >= MAX_LETTERS_WAITING) return
         const first = batch[0]
         const last = batch[batch.length - 1]
         if (first === undefined || last === undefined) return
@@ -292,26 +279,12 @@ export function createLetters(deps: LettersDeps) {
         // Plain copies: the chat lives in a reactive store, which storage can't keep as it is.
         const entries = batch.map((entry) => ({ ...entry }))
         const body = { log: chat.id, entries } as unknown as Json
-        if (to !== undefined)
-          await deps.mailbox.send('letter', to, body, {
-            id,
-            onStored: (stored) => where.push(...stored.map((address) => address.name)),
-          })
-        // A copy for your other devices, so the chat there has what you wrote here even when
-        // the friend is never online with them.
-        const own = await deps.ownDevices()
-        if (own !== undefined && !deps.stopped())
-          await deps.mailbox.send('letter', own, {
-            log: chat.id,
-            entries,
-            friend,
-          } as unknown as Json)
+        await deps.mailbox.send('letter', to, body, {
+          id,
+          onStored: (stored) => where.push(...stored.map((address) => address.name)),
+        })
         // Closed meanwhile: it may not be queued, so it isn't counted as mailed.
         if (deps.stopped()) return
-        if (to === undefined) {
-          copied.set(friend, last.seq)
-          continue
-        }
         const sent: SentLetter = {
           id,
           from: first.seq,
@@ -423,13 +396,7 @@ export function createLetters(deps: LettersDeps) {
      * Takes a letter in: its entries go into the chat. True once it's been looked at; false
      * when there's no chat to take it into yet, so it's left for the next look.
      */
-    async take(
-      friend: PeerId,
-      letter: Letter,
-      through: LighthouseAddress,
-      /** A copy from another of your devices: your own words, not something that came to you. */
-      own = false,
-    ): Promise<boolean> {
+    async take(friend: PeerId, letter: Letter, through: LighthouseAddress): Promise<boolean> {
       const chat = deps.chat(friend)
       if (chat === undefined) return true
       const body = letter.body as { log?: unknown; entries?: unknown }
@@ -450,7 +417,7 @@ export function createLetters(deps: LettersDeps) {
         })
         .map(entryKey)
       // Not waited on: this runs inside a mailbox fetch.
-      if (arrived.length > 0 && !own)
+      if (arrived.length > 0)
         void update(friend, (letters) => ({
           ...letters,
           arrived: {
@@ -564,7 +531,6 @@ export function createLetters(deps: LettersDeps) {
       known.delete(friend)
       trying.delete(friend)
       failed.delete(friend)
-      copied.delete(friend)
       await store.delete(key(friend))
     },
   }

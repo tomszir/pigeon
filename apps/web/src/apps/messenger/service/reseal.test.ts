@@ -47,7 +47,7 @@ async function lettersFor(
   to: string,
   name: string,
   now: number,
-  kind: 'letter' | 'self' = 'letter',
+  kind: 'letter' | 'self' | 'sync' = 'letter',
 ) {
   const client = lighthouse.client(lighthouse.address)
   const bytes = base32Decode(secret)
@@ -84,12 +84,12 @@ describe('a letter put again', () => {
     const { device: phone } = await linkDevice(network, laptop, 'rook-phone', clock, lighthouse)
     const { device: ipad } = await linkDevice(network, laptop, 'rook-ipad', clock, lighthouse)
     await flush(400)
-    // The iPad goes away for good, so the copy below waits on it however long.
+    // The iPad goes away for good, so the page below waits on it however long.
     for (const side of [mika, ipad, laptop]) await away(side)
     await writesAlone(clock, phone, 'before the tablet')
     await away(phone)
 
-    // The laptop links a tablet while its Lighthouse can't be reached, so neither has the copy
+    // The laptop links a tablet while its Lighthouse can't be reached, so neither has the page
     // when they meet, and the tablet goes before the laptop takes it.
     lighthouse.down(true)
     const back = await messenger(network, 'rook', { clock, lighthouse, store: laptop.store })
@@ -97,14 +97,14 @@ describe('a letter put again', () => {
     await flush(400)
     await away(tablet)
     lighthouse.down(false)
-    // The laptop takes the copy and tells the phone of the tablet, which hears it by mail.
+    // The laptop takes the page and tells the phone of the tablet, which hears it by mail.
     await back.messenger.checkMail()
     await flush(400)
     await away(back)
     const phoneAgain = await startApart('rook-phone', phone, clock, lighthouse)
     await phoneAgain.messenger.checkMail()
     await flush(400)
-    // Days pass with no receipt from the iPad: the copy is put again.
+    // Days pass with no receipt from the iPad: the page is put again.
     await clock.tick(RESEND_AFTER_MS + DAY)
     await phoneAgain.messenger.checkMail()
     await flush(400)
@@ -129,10 +129,12 @@ describe('a letter put again', () => {
     await clock.tick(RESEND_AFTER_MS + DAY)
     await laptop.messenger.checkMail()
     await flush(400)
-    // Put again today, under the self secret it went under: the tablet opens it, the phone not.
+    // Put again today, under the self secret it went under: the tablet opens the chat's page,
+    // the phone opens nothing.
     const self = laptop.messenger.self
-    expect(await lettersFor(lighthouse, own, self, 'rook-tablet', clock.now())).toBe(1)
-    expect(await lettersFor(lighthouse, own, self, 'rook-phone', clock.now())).toBe(0)
+    const now = clock.now()
+    expect(await lettersFor(lighthouse, own, self, 'rook-tablet', now, 'sync')).toBeGreaterThan(0)
+    expect(await lettersFor(lighthouse, own, self, 'rook-phone', now, 'sync')).toBe(0)
   })
 
   it('isn’t put again to your only other device once it’s removed', async () => {
@@ -147,9 +149,9 @@ describe('a letter put again', () => {
     await clock.tick(RESEND_AFTER_MS + DAY)
     await laptop.messenger.checkMail()
     await flush(400)
-    // No device of yours is left to seal the copy to: it isn't put to the one removed.
+    // No device of yours is left to seal the page to: it isn't put to the one removed.
     const self = laptop.messenger.self
-    expect(await lettersFor(lighthouse, own, self, 'rook-phone', clock.now())).toBe(0)
+    expect(await lettersFor(lighthouse, own, self, 'rook-phone', clock.now(), 'sync')).toBe(0)
   })
 
   it('puts a removal notice kept from before notices were marked to the removed device', async () => {

@@ -307,16 +307,37 @@ A friendship's pair secret is never in an entry. Entries are kept for good and h
   - `entries`: up to 200 entries its recipients aren't known to hold, each device's in turn (your devices on the list first), so one device's entries never crowd out the rest.
   - `holds`: the incarnations the sender holds a pair secret for, sorted (at most 2,000 read). A letter without it gets no cards back.
   - `cards`: up to 50 friend cards for friendships a recipient said it lacks and no earlier letter carried to it, as many as fit beside the entries. One that can't fit a letter alone is never sent.
+  - `chats`: per incarnation, how far the sender holds and has read that chat: `{ summary, read }` (see Chats on your devices). The most active chats first, within 12 KB, at most 500 read.
+  - `pages`: up to 50 history pages, as many as fit after the rest.
   - `pad`: spaces bringing its JSON to 4, 16 or 40 KB.
 - Sent 5 seconds after the last change (a stored `sync-owed` mark keeps it owed across a reload until queued), and after a mail check that took something.
-- Sealed to your other active devices on the list, when one lacks an entry or a card no earlier letter carried to it, or this device's summary has news for one not known to hold the same. Also when the log shows a friendship this device lacks and a device wasn't told what it holds since: that's how it asks for cards.
+- Sealed to your other active devices on the list, when one lacks an entry or a card no earlier letter carried to it, or this device's summary has news for one not known to hold the same. Also when a device wasn't told what this one holds since, and this one holds friendships or the log shows one it lacks: that's how it asks for cards and chats. And for chats, as Chats on your devices says.
 - A page too big for one letter goes on in the next.
 - No letter replaces another. Each carries only what earlier ones didn't, and the outbox puts each again until taken.
 - What earlier letters carried is recomputed only when a device's summary holds less than its last.
 - A device whose summary is behind a letter's summary answers with its own summary.
 - The opener merges the letter's device log first (with every other log the fetch brought) and takes the rest only if `from` is on the resulting list.
 - Each entry is read on its own. One that doesn't hold never stops the rest.
-- Cards are read after the entries, each on its own.
+- Cards are read after the entries, each on its own. Then `chats`, then `pages`.
+
+### Chats on your devices
+
+Live, your devices catch each other up in the pair room. By mail:
+
+- A chat's state is `{ summary, read }`:
+  - `summary`: per author, the highest sequence held with nothing missing below it, as `log-sync` says.
+  - `read`: the read mark `{ lamport, author, seq }`, the newest entry read on any of your devices, by the chat's order. Every entry of theirs sorting after it is unread. A device keeps the later of its own and any it's sent, so a message read on one device is read on all.
+  - A chat kept from before read marks counts as read up to its newest entry.
+- A page is `{ inc, entries }`: at most 50 entries of that friendship's chat that a device lacks, out of the chat's most recent 200, oldest first.
+  - "Lacks" is above both what that device last said it holds and what earlier pages carried to it (kept per device and author across reloads).
+  - Pages go to a device that holds that friendship, or that hasn't said what it holds.
+  - The most active chats go first.
+- A page is taken only into the chat of the friendship it names, held on this device and not ended, with the checks `log-sync` uses. What it brings is no news: nothing pops up for it, but entries of theirs after the read mark count as unread.
+- When a letter goes:
+  - What this device wrote: 5 seconds after, as a letter to a friend.
+  - Any other chat change, or a read mark: 60 seconds after the last.
+  - Letters due only for chats: at most 100 a UTC day per device, so chatting never runs self mail past what a Lighthouse takes. Chat news rides along with any other letter regardless.
+- Older history still catches up live.
 
 ## Rooms
 
@@ -945,11 +966,7 @@ A message written while none of the friend's devices is connected goes by letter
   - waiting until the friend is online, when it can't be mailed
 - A message that came by letter remembers through which Lighthouse. Unread ones that came together fold into one envelope naming it ([design.md](design.md)).
 
-### Copies to your devices
-
-- Letters carry only the sending device's own entries.
-- Each goes with a copy for your other devices: the same `mail:letter`, from and to your own identity, with `friend` in its body, sealed to your other devices on the list under the self secret's tags, at the Lighthouses self mail goes to.
-- A device takes a copy only from another of your devices, into the chat with that friend if it has one, as its own words: not unread, no "came by letter" line.
+- Letters carry only the sending device's own entries. Your own devices get chats from each other in `mail:sync` (see Chats on your devices), never as letters.
 
 ### Limits
 

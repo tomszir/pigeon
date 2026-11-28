@@ -12,18 +12,25 @@ export {
 } from './avatar/avatar.ts'
 export type { BackEntry, BackStack, HistoryPort } from './back/back-stack.ts'
 export { createBackStack } from './back/back-stack.ts'
-export type { ChatLog, LogEntry, LogSummary } from './chat/chat-log.ts'
+export type { ChatLog, LogEntry, LogSummary, ReadMark } from './chat/chat-log.ts'
 export {
   appendMessage,
   batchEntries,
+  compareMarks,
   emptyLog,
   entryKey,
   isLogEntry,
+  isReadMark,
+  laterMark,
   MAX_TEXT_LENGTH,
+  markOf,
   mergeEntries,
   missingFrom,
+  newestMark,
+  readLogSummary,
   sameEntry,
   summarize,
+  unreadAfter,
 } from './chat/chat-log.ts'
 export type {
   PairEvent,
@@ -348,8 +355,10 @@ export {
 export type { SyncBody } from './shared-log/sync.ts'
 export {
   MAX_SYNC_CARDS,
+  MAX_SYNC_CHATS,
   MAX_SYNC_ENTRIES,
   MAX_SYNC_HOLDS,
+  MAX_SYNC_PAGES,
   readSyncBody,
   SYNC_MAIL_KIND,
   syncBody,

@@ -10,6 +10,9 @@
 // A letter also says which friendships the sender holds a pair secret for (`holds`), and carries
 // cards for friendships a recipient said it lacks: what a device needs to talk to that friend,
 // sealed only to your devices, never put in an entry. The app reads each card on its own.
+//
+// It also says how far the sender holds and has read each chat (`chats`), and carries chat
+// history pages (`pages`) a recipient lacks, so your devices hold the same chats, read alike.
 import { type DeviceLog, deviceState, isDeviceLog } from '../devices/device-log.ts'
 import type { Json } from '../encoding/canonical.ts'
 import type { PeerId } from '../identity/identity.ts'
@@ -28,6 +31,12 @@ export const MAX_SYNC_HOLDS = 2000
 /** Friend cards in one letter. */
 export const MAX_SYNC_CARDS = 50
 
+/** Chats one letter says how far it holds and has read. */
+export const MAX_SYNC_CHATS = 500
+
+/** History pages in one letter, one chat's entries each. */
+export const MAX_SYNC_PAGES = 50
+
 /** A `mail:sync` letter's body. */
 export interface SyncBody {
   readonly log: DeviceLog
@@ -41,6 +50,10 @@ export interface SyncBody {
   readonly holds: ReadonlySet<string> | undefined
   /** Unchecked friend cards: each is read where it's taken. */
   readonly cards: readonly unknown[]
+  /** Per incarnation, unchecked: how far the sender holds and has read that chat. */
+  readonly chats: ReadonlyMap<string, unknown>
+  /** Unchecked history pages: each is read where it's taken. */
+  readonly pages: readonly unknown[]
 }
 
 export const syncBody = (body: {
@@ -49,6 +62,8 @@ export const syncBody = (body: {
   readonly entries: readonly SharedEntry[]
   readonly holds: readonly string[]
   readonly cards: readonly Json[]
+  readonly chats?: Readonly<Record<string, Json>>
+  readonly pages?: readonly Json[]
 }): Json =>
   ({
     log: body.log,
@@ -56,6 +71,8 @@ export const syncBody = (body: {
     entries: body.entries,
     holds: [...body.holds].sort(),
     cards: body.cards,
+    chats: body.chats ?? {},
+    pages: body.pages ?? [],
   }) as unknown as Json
 
 /** What a letter says it holds: incarnation ids in their one spelling, the rest left out. */
@@ -78,12 +95,23 @@ export function readSyncBody(identity: PeerId, body: unknown): SyncBody | undefi
     ? fields['entries'].slice(0, MAX_SYNC_ENTRIES)
     : []
   const cards = Array.isArray(fields['cards']) ? fields['cards'].slice(0, MAX_SYNC_CARDS) : []
+  const said = fields['chats']
+  const chats = new Map<string, unknown>(
+    typeof said === 'object' && said !== null && !Array.isArray(said)
+      ? Object.entries(said)
+          .filter(([inc]) => isIncarnation(inc))
+          .slice(0, MAX_SYNC_CHATS)
+      : [],
+  )
+  const pages = Array.isArray(fields['pages']) ? fields['pages'].slice(0, MAX_SYNC_PAGES) : []
   return {
     log,
     summary: readSharedSummary(fields['summary']),
     entries,
     holds: readHolds(fields['holds']),
     cards,
+    chats,
+    pages,
   }
 }
 

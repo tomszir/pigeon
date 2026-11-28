@@ -10,6 +10,7 @@ import {
   isLiveCode,
   isPairSecret,
   isPeerId,
+  isReadMark,
   isSealingKey,
   type LighthouseAddress,
   type LiveCode,
@@ -17,6 +18,7 @@ import {
   MAX_HANDLE_LENGTH,
   MAX_PERSONAL_MESSAGE_LENGTH,
   type PeerId,
+  type ReadMark,
   type SealingKey,
   type Status,
 } from '@pigeon/core'
@@ -65,6 +67,11 @@ export interface FriendRecord {
    * have been sealed it. Only for `secret`: a replacement since was sealed to the list as merged.
    */
   readonly knows?: SecretKnows | undefined
+  /**
+   * How far the chat has been read, on any of your devices: every message of theirs after it is
+   * unread. Your devices pass it on, and the later one wins.
+   */
+  readonly read?: ReadMark | undefined
 }
 
 /** The removals heard of along the way a secret came, for that secret alone. */
@@ -175,6 +182,13 @@ export const KEYS = {
    * this device last told it it holds.
    */
   sharedHolds: 'shared-holds',
+  /**
+   * Per other device of yours: what it last said of each chat, the entries already carried to it
+   * in pages, and what it was last told.
+   */
+  sharedChats: 'shared-chats',
+  /** How many letters went today due only for chats: `{ day, count }`. */
+  chatLetters: 'chat-letters',
   /** Friend cards from your other devices for friendships this device can't show yet. */
   waitingCards: 'friend-cards-waiting',
   /** Shared-log changes not yet handed to the outbox, so a reload before the wait sends them. */
@@ -208,6 +222,7 @@ export function isFriendRecord(record: unknown): record is FriendRecord {
     (record['mutedUntil'] === undefined || typeof record['mutedUntil'] === 'number') &&
     (record['removedYouAt'] === undefined || typeof record['removedYouAt'] === 'number') &&
     (record['knows'] === undefined || isSecretKnows(record['knows'])) &&
+    (record['read'] === undefined || isReadMark(record['read'])) &&
     isPlace(record)
   )
 }
@@ -347,6 +362,7 @@ const importedFriend = (record: FriendRecord): FriendRecord | undefined => {
     ...(record.knows === undefined
       ? {}
       : { knows: { secret: record.knows.secret, removed: [...record.knows.removed] } }),
+    ...(record.read === undefined ? {} : { read: { ...record.read } }),
   }
 }
 
