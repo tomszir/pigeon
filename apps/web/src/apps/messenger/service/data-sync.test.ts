@@ -303,6 +303,31 @@ describe('friends made on another device', () => {
     expect(adds).toEqual([{ kind: 'add', friend: id, inc, name: 'Mika' }])
   })
 
+  it('writes the add at a later start when the first one was never kept (#287)', async () => {
+    const network = createMemoryNetwork()
+    const clock = fakeClock(NOON)
+    const rook = await messenger(network, 'rook', { clock })
+    const mika = await messenger(network, 'mika', { clock })
+    await pairWith(rook, mika)
+    const id = mika.messenger.self
+    await rook.messenger.close()
+    await flush()
+    // Named already, as a device that read as removed at its first start left it: no add kept.
+    const inc = await oldIncarnation(fakeCrypto, id)
+    await asBeforeTheLog(rook)
+    const friends = (await rook.store.get('friends')) as Record<string, unknown>[]
+    await rook.store.set(
+      'friends',
+      friends.map((record) => ({ ...record, inc })),
+    )
+    const again = await messenger(network, 'rook', { clock, store: rook.store })
+    await flush(400)
+    const adds = ((await again.store.get('shared-log')) as SharedEntry[])
+      .map(readOp)
+      .filter((op) => op?.kind === 'add')
+    expect(adds).toEqual([{ kind: 'add', friend: id, inc, name: 'Mika' }])
+  })
+
   it('shows friends each device made before the shared log on the other', async () => {
     const network = createMemoryNetwork()
     const clock = fakeClock(NOON)
