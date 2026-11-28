@@ -6,8 +6,15 @@
 
 0.8.6, 28 November 2026
 ----------------------------------------------
-  * Take device lists and chats signed before
-    0.8.4 again.
+  * Devices linked before 0.8.4 work again.
+    Since 0.8.4 they could show "This device
+    was removed" with no chats, and My Devices
+    on your first device listed only itself.
+    Nothing was lost: after this update they
+    come back on their own, chats included,
+    with nothing to link again.
+  * Chats begun before 0.8.4 keep reaching
+    your other devices and your friends.
 
 0.8.5, 28 November 2026
 ----------------------------------------------
