@@ -4,6 +4,17 @@
      `---'       version, newest first
 ==============================================
 
+0.8.5, 28 November 2026
+----------------------------------------------
+  * Link bundle gaps and re-pairing a current
+    friend.
+  * Answer link requests from any of your
+    devices.
+  * Keep chats and what you've read in step on
+    your devices.
+  * Carry friendships to your other devices as
+    sealed cards.
+
 0.8.4, 28 November 2026
 ----------------------------------------------
   * Messages are now drawn as chat panels with
