@@ -1,0 +1,16 @@
+defect: the worker never checks a bell's `to`, so a bell sealed again to someone else names its sender
+test: packages/core src/mail/bell.test.ts
+expect: a bell sealed again to someone else is junk
+
+diff --git i/packages/core/src/mail/bell.ts w/packages/core/src/mail/bell.ts
+index 6d49d39..265e071 100644
+--- i/packages/core/src/mail/bell.ts
++++ w/packages/core/src/mail/bell.ts
+@@ -190,7 +190,6 @@ export async function checkBell(
+   const { letter } = opened.value
+   // 3: signed for this identity, as a bell, in its one shape.
+   if (letter.kind !== 'bell') return { show: 'junk', why: 'kind' }
+-  if (letter.to !== context.to) return { show: 'junk', why: 'to' }
+   const ring = readRing(letter.body)
+   if (ring === undefined || letter.date !== utcDate(letter.at))
+     return { show: 'junk', why: 'malformed' }

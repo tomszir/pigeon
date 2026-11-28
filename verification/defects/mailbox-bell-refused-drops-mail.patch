@@ -1,0 +1,17 @@
+defect: a put whose bell a Lighthouse refuses isn't put again without it, so the mail isn't left there
+test: apps/web src/apps/messenger/service/mailbox.test.ts
+expect: puts the mail without its bell at a Lighthouse that won
+
+diff --git i/apps/web/src/apps/messenger/service/mailbox.ts w/apps/web/src/apps/messenger/service/mailbox.ts
+index 8ad1c12..c993ba2 100644
+--- i/apps/web/src/apps/messenger/service/mailbox.ts
++++ w/apps/web/src/apps/messenger/service/mailbox.ts
+@@ -287,8 +287,6 @@ export function createMailbox(deps: MailboxDeps): Mailbox {
+         bell?.ok === true ? { ...request, bell: bell.value } : request,
+       )
+       // Mail never depends on a bell: one a Lighthouse won't take is left off, and put again.
+-      if (bell?.ok === true && answer.ok && isMalformed(answer.value))
+-        answer = await client.request(request)
+       if (answer.ok && answer.value.type === 'stored') stored.push(lighthouse)
+     }
+     return stored
