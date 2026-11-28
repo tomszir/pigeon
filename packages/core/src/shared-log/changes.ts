@@ -1,8 +1,8 @@
 // The entries a person's change on one device becomes. Each is written as this device's next
 // entry and stamped by `stampFor`, so a change made after seeing another beats it.
 
-import { base32Encode } from '../encoding/bytes.ts'
-import type { Signer } from '../identity/crypto.ts'
+import { base32Encode, utf8Encode } from '../encoding/bytes.ts'
+import type { Crypto, Signer } from '../identity/crypto.ts'
 import type { PeerId } from '../identity/identity.ts'
 import {
   INCARNATION_BYTES,
@@ -120,3 +120,19 @@ export async function appendShared(
 /** A new friendship's incarnation id: `INCARNATION_BYTES` random bytes. */
 export const newIncarnation = (random: (length: number) => Uint8Array): string =>
   base32Encode(random(INCARNATION_BYTES))
+
+/** What a friendship from before your devices shared a log is named from, with the friend's id. */
+export const OLD_INCARNATION_CONTEXT = 'pigeon/your-data/v1/inc/'
+
+/**
+ * The incarnation id of a friendship made before your devices shared a log: the first
+ * `INCARNATION_BYTES` of SHA-256 of the context and the friend's id, so every device that holds
+ * that friend names it alike, whenever it added them.
+ */
+export async function oldIncarnation(
+  crypto: Pick<Crypto, 'sha256'>,
+  friend: PeerId,
+): Promise<string> {
+  const digest = await crypto.sha256(utf8Encode(OLD_INCARNATION_CONTEXT + friend))
+  return base32Encode(digest.slice(0, INCARNATION_BYTES))
+}

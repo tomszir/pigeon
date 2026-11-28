@@ -1,0 +1,152 @@
+// Friend cards: what another of your devices needs to talk to a friend you made on this one. The
+// shared log says a friendship exists; its pair secret never goes in an entry, since entries are
+// kept for good and handed to every device linked later. A card goes beside the log instead, in
+// a `mail:sync` letter sealed only to your devices on the list, to a device that said it lacks
+// that friendship (0062).
+//
+// A card holds the friend record as a link bundle carries it (with the pair secret and any
+// replacement under way), the friend's device log and their sealing keys and Lighthouses. It's
+// taken only for the friendship the shared log shows for that friend, by a device that holds no
+// friendship with them yet. A device that already holds one is moved by replacement rounds,
+// whose copies already reach your devices, never by a card.
+import {
+  type Crypto,
+  type DeviceLog,
+  deviceState,
+  isDeviceLog,
+  isIncarnation,
+  isLighthouseAddress,
+  type Json,
+  type PeerId,
+  type Removal,
+  type SharedView,
+  verifyDeviceLog,
+  verifySealingKey,
+} from '@pigeon/core'
+import { type FriendRecord, type MailBook, readFriend, secretFlags } from './stored.ts'
+
+/** A card as read: every part checked. */
+export interface FriendCard {
+  /** Always with `inc` and `secret`. */
+  readonly record: FriendRecord & { readonly inc: string; readonly secret: string }
+  readonly log: DeviceLog
+  readonly book: MailBook
+}
+
+/** Cards kept for a friendship this device can't show yet, at most. */
+export const MAX_WAITING_CARDS = 200
+
+/** What a card says of a friend record: what's the friendship's, not what this device decided. */
+export function cardOf(record: FriendRecord, log: DeviceLog, book: MailBook | undefined): Json {
+  const { id, handle, addedAt, inc, petname, mutedUntil, secret, sealed, replacing, prior } = record
+  return {
+    record: {
+      id,
+      handle,
+      addedAt,
+      ...(inc === undefined ? {} : { inc }),
+      ...(petname === undefined ? {} : { petname }),
+      ...(mutedUntil === undefined ? {} : { mutedUntil }),
+      ...(secret === undefined ? {} : { secret }),
+      // `renew` and `begun` are this device's own business: what it must propose.
+      ...secretFlags({ sealed, replacing, prior }),
+    },
+    log,
+    ...(book === undefined ? {} : { book }),
+  } as unknown as Json
+}
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+
+/**
+ * A card from another of your devices, read with the link bundle's rules: undefined unless it
+ * names a friendship and its secret, for someone other than `self`, with that friend's own device
+ * log. Of the sealing keys, only those signed by a device on that log are kept.
+ */
+export async function readCard(
+  crypto: Crypto,
+  self: PeerId,
+  value: unknown,
+): Promise<FriendCard | undefined> {
+  if (!isObject(value)) return undefined
+  const record = readFriend(value['record'])
+  const log = value['log']
+  if (record === undefined || record.id === self) return undefined
+  const { inc, secret } = record
+  if (!isIncarnation(inc) || secret === undefined) return undefined
+  if (!isDeviceLog(log) || log.identity !== record.id || !(await verifyDeviceLog(crypto, log)))
+    return undefined
+  const theirs = deviceState(log).active
+  const book = isObject(value['book']) ? value['book'] : {}
+  const keys: Record<PeerId, MailBook['keys'][PeerId]> = {}
+  if (isObject(book['keys']))
+    for (const [device, key] of Object.entries(book['keys']))
+      if (
+        theirs.has(device) &&
+        isObject(key) &&
+        key['device'] === device &&
+        (await verifySealingKey(crypto, key as unknown as MailBook['keys'][PeerId]))
+      )
+        keys[device] = key as unknown as MailBook['keys'][PeerId]
+  const lighthouses = Array.isArray(book['lighthouses'])
+    ? book['lighthouses'].filter(isLighthouseAddress)
+    : []
+  // Taken as this device's own decisions, never another's.
+  const { renew: _renew, begun: _begun, ...kept } = record
+  return { record: { ...kept, inc, secret }, log, book: { keys, lighthouses } }
+}
+
+/**
+ * What to do with a card: `take` it when the log shows that friendship for that friend and this
+ * device holds none with them; `wait` while the log doesn't show it yet (its add may be in a
+ * later letter) or this device holds another friendship with them that may yet end; `drop` it
+ * when that friendship ended, or this device already holds it.
+ */
+export function fateOf(
+  card: FriendCard,
+  view: SharedView,
+  held: (friend: PeerId) => string | undefined,
+): 'take' | 'wait' | 'drop' {
+  const { id, inc } = card.record
+  if (view.ended.has(inc)) return 'drop'
+  const mine = held(id)
+  if (mine === inc) return 'drop'
+  if (mine !== undefined) return 'wait'
+  return view.shown.get(id)?.inc === inc ? 'take' : 'wait'
+}
+
+/**
+ * Whether the device that writes your list replaces a secret it takes from a card: when a device
+ * was removed after the secret was made, the device that sent it may not have heard yet and
+ * sealed it to the removed one too.
+ */
+export function renewsOnTake(record: FriendRecord, removals: Iterable<Removal>): boolean {
+  const since = record.replacing?.at ?? record.addedAt
+  for (const removal of removals) if (removal.at >= since) return true
+  return false
+}
+
+/** What this device keeps about another of yours, to decide which cards to mail it. */
+export interface CardPeer {
+  /** The friendships it last said it holds, or undefined while it hasn't said. */
+  readonly holds: ReadonlySet<string> | undefined
+  /** Cards already carried to it since. */
+  readonly carried: ReadonlySet<string>
+}
+
+/**
+ * The friendships whose cards are due, in order: those this device can send (`ours`) that some
+ * device has said it lacks and wasn't carried. A device that hasn't said what it holds is sent
+ * none, so a first letter says what each holds before any card goes.
+ */
+export function dueCards(ours: Iterable<string>, peers: Iterable<CardPeer>): readonly string[] {
+  const list = [...peers]
+  return [...ours]
+    .filter((inc) =>
+      list.some(
+        (peer) => peer.holds !== undefined && !peer.holds.has(inc) && !peer.carried.has(inc),
+      ),
+    )
+    .sort()
+}

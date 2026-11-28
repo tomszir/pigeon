@@ -1,6 +1,7 @@
 // One person's devices, in three browser contexts over the public relays: Rook, already
 // friends with Mika, links a second device by code; Mika still sees one Rook, and a message sent
-// from the second device shows on Rook's first device too.
+// from the second device shows on Rook's first device too. A friend added after linking reaches
+// the other device through the self mailbox.
 import { expect, type Page, test } from '@playwright/test'
 
 const messengerOf = (page: Page) => page.getByRole('dialog', { name: 'Pigeon', exact: true })
@@ -95,4 +96,70 @@ test('a second device is the same Rook, and its messages reach the first', async
   await expect(mikaMessenger.getByRole('button', { name: /Rook/ })).toHaveCount(1)
   await expect(laptopChat).toContainText('this is my phone')
   await expect(laptopChat).not.toContainText('Mika says:')
+})
+
+test('a friend added after linking shows on the other device, by mail', async ({ browser }) => {
+  test.setTimeout(300_000)
+  const laptop = await (await browser.newContext()).newPage()
+  await laptop.goto('/')
+  const laptopMessenger = await openMessenger(laptop)
+  await laptopMessenger.getByRole('textbox', { name: 'Your name:' }).fill('Rook')
+  await laptopMessenger.getByRole('button', { name: 'OK' }).click()
+  await laptop
+    .getByRole('dialog', { name: 'Make a Recovery Key' })
+    .getByRole('button', { name: 'Later' })
+    .click()
+
+  // The phone is linked first, with no friends yet.
+  await fileMenu(laptop, 'Link a Device...')
+  const linkWindow = laptop.getByRole('dialog', { name: 'Link a Device' })
+  const code = await linkWindow.locator('[data-link-code]').textContent()
+  const phone = await (await browser.newContext()).newPage()
+  await phone.goto('/')
+  await openMessenger(phone)
+  await fileMenu(phone, 'Link to My Other Device...')
+  const join = phone.getByRole('dialog', { name: 'Link to My Other Device' })
+  await join.getByRole('textbox', { name: 'Code or link:' }).fill(code ?? '')
+  await join.getByRole('button', { name: 'Link' }).click()
+  await join.getByRole('button', { name: 'Continue' }).click()
+  await expect(join.locator('[data-link-check]')).toHaveText(/^[0-9a-f]{4}( [0-9a-f]{4}){3}$/)
+  await linkWindow.getByRole('button', { name: 'Link' }).click()
+  await expect(linkWindow).toContainText('Linked.')
+  await phone.waitForEvent('load')
+  await expect(await openMessenger(phone)).toContainText('Rook')
+
+  // Then Mika becomes a friend on the laptop.
+  await laptopMessenger.getByRole('button', { name: 'Add a Friend' }).click()
+  const addFriend = laptop.getByRole('dialog', { name: 'Add a Friend' })
+  await addFriend.getByRole('tab', { name: 'Quick code' }).click()
+  const invite =
+    (await addFriend.locator('[data-invite-link]').getAttribute('data-invite-link')) ?? ''
+  const mika = await (await browser.newContext()).newPage()
+  await mika.goto(invite.slice(invite.indexOf('/#') + 1))
+  const mikaAdd = mika.getByRole('dialog', { name: 'Add a Friend' })
+  await mikaAdd.getByRole('textbox', { name: 'Your name:' }).fill('Mika')
+  await mikaAdd.getByRole('button', { name: 'OK' }).click()
+  await mikaAdd.getByRole('button', { name: 'Ask to be friends' }).click()
+  await addFriend.getByRole('button', { name: 'Add', exact: true }).click()
+  const mikaChat = mika.getByRole('dialog', { name: 'Rook - Conversation' })
+  await expect(mikaChat).toContainText('Mika and Rook became friends on')
+
+  // Her pair secret reaches the phone only sealed to it, in the self mailbox. Each start looks
+  // for mail: the phone asks for her card, the laptop sends it, and the phone takes it.
+  await laptop.waitForTimeout(10_000)
+  await phone.reload()
+  await phone.waitForTimeout(25_000)
+  await laptop.reload()
+  await openMessenger(laptop)
+  await laptop.waitForTimeout(25_000)
+  await phone.reload()
+  const phoneAgain = await openMessenger(phone)
+  const mikaOnPhone = phoneAgain.getByRole('button', { name: /Mika/ })
+  await expect(mikaOnPhone).toBeVisible()
+  await mikaOnPhone.dblclick()
+  const phoneChat = phone.getByRole('dialog', { name: 'Mika - Conversation' })
+  const draft = phoneChat.getByRole('textbox', { name: 'Message to Mika' })
+  await draft.fill('hello from the phone')
+  await draft.press('Enter')
+  await expect(mikaChat).toContainText('hello from the phone')
 })

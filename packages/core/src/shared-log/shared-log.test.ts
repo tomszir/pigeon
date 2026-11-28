@@ -13,8 +13,17 @@ import {
 import { base32Encode } from '../encoding/bytes.ts'
 import { canonicalBytes } from '../encoding/canonical.ts'
 import { fakeCrypto, fakeSigner } from '../testing/testing.ts'
-import { appendShared, blockOps, removalAt, settleOps, stampFor, unfriendOps } from './changes.ts'
 import {
+  appendShared,
+  blockOps,
+  oldIncarnation,
+  removalAt,
+  settleOps,
+  stampFor,
+  unfriendOps,
+} from './changes.ts'
+import {
+  isIncarnation,
   isSharedEntry,
   MAX_SHARED_ENTRY_BYTES,
   readOp,
@@ -412,11 +421,39 @@ describe('a mail:sync letter', () => {
   it('is read entry by entry: what doesn’t hold stays behind, never the rest', async () => {
     const log = await deviceLog()
     const { entry } = await write(emptySharedLog(identity))
-    const body = syncBody({ log, summary: {}, entries: [entry] }) as Record<string, unknown>
+    const body = syncBody({ log, summary: {}, entries: [entry], holds: [], cards: [] }) as Record<
+      string,
+      unknown
+    >
     const read = readSyncBody(identity, { ...body, entries: [42, entry], summary: 'nonsense' })
     expect(read?.entries).toEqual([42, entry])
     expect(read?.summary).toEqual({})
     expect((await take(emptySharedLog(identity), read?.entries ?? [])).taken).toEqual([entry])
     expect(readSyncBody(phone.id, body)).toBeUndefined()
+  })
+
+  it('says what it holds in one spelling, and passes cards on unread', async () => {
+    const log = await deviceLog()
+    const inc = base32Encode(new Uint8Array(16).fill(1))
+    const body = syncBody({ log, summary: {}, entries: [], holds: [inc], cards: [{ any: 1 }] })
+    const read = readSyncBody(identity, {
+      ...(body as Record<string, unknown>),
+      holds: [inc, inc.toLowerCase(), 7],
+    })
+    expect([...(read?.holds ?? [])]).toEqual([inc])
+    expect(read?.cards).toEqual([{ any: 1 }])
+    // A Pigeon that doesn't say what it holds is sent no cards.
+    const older = readSyncBody(identity, { log, summary: {}, entries: [] })
+    expect(older?.holds).toBeUndefined()
+    expect(older?.cards).toEqual([])
+  })
+})
+
+describe('a friendship from before the shared log', () => {
+  it('is named from the friend alone, alike on every device', async () => {
+    const inc = await oldIncarnation(crypto, phone.id)
+    expect(isIncarnation(inc)).toBe(true)
+    expect(await oldIncarnation(crypto, phone.id)).toBe(inc)
+    expect(await oldIncarnation(crypto, laptop.id)).not.toBe(inc)
   })
 })

@@ -256,6 +256,22 @@ Your devices keep the changes you make on any of them in a shared log (`shared-l
 - A block hides every friendship added at or before it.
 - Of two live friendships with one friend, the newer `add` shows.
 - Two entries under one number (only their signer can make that): every device keeps the one with the lower decoded signature bytes.
+- A friend kept from before your devices shared a log gets the incarnation every device derives alike: base32 of the first 16 bytes of SHA-256(`pigeon/your-data/v1/inc/` + their id). At its first start with this, a device writes an `add` for each such friend the log hasn't heard of or ended.
+
+### Friend cards
+
+A friendship's pair secret is never in an entry. Entries are kept for good and handed to every device linked later. A device that holds a friendship sends it to your devices that lack it as a card, beside the log, only in `mail:sync`.
+
+- A card is `{ record, log, book }`:
+  - `record`: the friend record as a link bundle carries it: `id`, `handle`, `addedAt`, `inc`, `petname`, `mutedUntil`, `secret`, `sealed`, and any `replacing` and `prior`. Never `renew` or `begun`, which are the sending device's own.
+  - `log`: the friend's device log, checked as theirs.
+  - `book`: their sealing keys and Lighthouses. Only keys signed by a device on that log are kept.
+- A card is sent only to a device that said it lacks that friendship, and only for a friendship the sender shows and the friend hasn't ended.
+- A card is taken only for the friendship the log shows for that friend, by a device that holds no friendship with them:
+  - The device takes it like a friend through a link: it saves them, takes their devices, keys and Lighthouses, and meets them.
+  - A card whose friendship isn't shown yet waits (its `add` may come in a later letter), up to 200, until it shows, ends, or the device holds another friendship with that friend that ends.
+  - A friendship the device already holds is moved only by replacement rounds, never by a card.
+- On the device that writes your list, a secret taken from a card is replaced (`renew`) when a device was removed at or after the secret was made (`replacing.at`, or `addedAt`). The device that sent it may not have heard of the removal and sealed it to the removed device too.
 
 ### Removed devices
 
@@ -284,18 +300,21 @@ Your devices keep the changes you make on any of them in a shared log (`shared-l
 
 #### In the self mailbox
 
-- A `mail:sync` letter is `{ log, summary, entries, pad }`:
+- A `mail:sync` letter is `{ log, summary, entries, holds, cards, pad }`:
   - `log`: the sender's device log. `summary`: its summary.
   - `entries`: up to 200 entries its recipients aren't known to hold, each device's in turn (your devices on the list first), so one device's entries never crowd out the rest.
+  - `holds`: the incarnations the sender holds a pair secret for, sorted (at most 2,000 read). A letter without it gets no cards back.
+  - `cards`: up to 50 friend cards for friendships a recipient said it lacks and no earlier letter carried to it, as many as fit beside the entries. One that can't fit a letter alone is never sent.
   - `pad`: spaces bringing its JSON to 4, 16 or 40 KB.
 - Sent 5 seconds after the last change (a stored `sync-owed` mark keeps it owed across a reload until queued), and after a mail check that took something.
-- Sealed to your other active devices on the list, when one lacks an entry no earlier letter carried to it, or this device's summary has news for one not known to hold the same.
+- Sealed to your other active devices on the list, when one lacks an entry or a card no earlier letter carried to it, or this device's summary has news for one not known to hold the same. Also when the log shows a friendship this device lacks and a device wasn't told what it holds since: that's how it asks for cards.
 - A page too big for one letter goes on in the next.
 - No letter replaces another. Each carries only what earlier ones didn't, and the outbox puts each again until taken.
 - What earlier letters carried is recomputed only when a device's summary holds less than its last.
 - A device whose summary is behind a letter's summary answers with its own summary.
 - The opener merges the letter's device log first (with every other log the fetch brought) and takes the rest only if `from` is on the resulting list.
 - Each entry is read on its own. One that doesn't hold never stops the rest.
+- Cards are read after the entries, each on its own.
 
 ## Rooms
 
@@ -693,7 +712,7 @@ A secret that may be known beyond the devices that should hold it is replaced wi
 - Blocking also keeps their id in `blocked`:
   - Your codes leave their `pair-request` unanswered and never show it.
   - An invite of theirs you open is refused before anything is agreed.
-- Petnames and mutes are yours alone and never leave the browser.
+- Petnames and mutes are kept in step across your own devices (see Your shared log) and never sent to friends.
 
 ## Logs
 

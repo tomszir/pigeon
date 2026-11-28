@@ -313,6 +313,8 @@ export {
   blockOps,
   heldFriendships,
   newIncarnation,
+  OLD_INCARNATION_CONTEXT,
+  oldIncarnation,
   removalAt,
   settleOps,
   stampFor,
@@ -345,7 +347,9 @@ export {
 } from './shared-log/log.ts'
 export type { SyncBody } from './shared-log/sync.ts'
 export {
+  MAX_SYNC_CARDS,
   MAX_SYNC_ENTRIES,
+  MAX_SYNC_HOLDS,
   readSyncBody,
   SYNC_MAIL_KIND,
   syncBody,

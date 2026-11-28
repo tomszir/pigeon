@@ -151,6 +151,13 @@ export const KEYS = {
   sharedLog: 'shared-log',
   /** What each of your other devices last said its shared log holds: its summary. */
   sharedKnown: 'shared-known',
+  /**
+   * Per other device of yours: the friendships it last said it holds a pair secret for, and what
+   * this device last told it it holds.
+   */
+  sharedHolds: 'shared-holds',
+  /** Friend cards from your other devices for friendships this device can't show yet. */
+  waitingCards: 'friend-cards-waiting',
   /** Shared-log changes not yet handed to the outbox, so a reload before the wait sends them. */
   syncOwed: 'sync-owed',
   /** What a friend's devices (or your own, under your own id) said about their mail. */
@@ -320,6 +327,10 @@ const importedFriend = (record: FriendRecord): FriendRecord | undefined => {
   }
 }
 
+/** One friend record from elsewhere, with only the fields Pigeon knows, or undefined. */
+export const readFriend = (value: unknown): FriendRecord | undefined =>
+  isFriendRecord(value) ? importedFriend(value) : undefined
+
 /** Friends from a file: undefined if any is unreadable or has a name over the limit. */
 export function importedFriends(value: unknown): readonly FriendRecord[] | undefined {
   if (!isFriendRecords(value)) return undefined
@@ -343,7 +354,7 @@ export function bundleFriends(
   const readable: FriendRecord[] = []
   const unreadable: unknown[] = []
   for (const record of value) {
-    const friend = isFriendRecord(record) ? importedFriend(record) : undefined
+    const friend = readFriend(record)
     if (friend === undefined) unreadable.push(record)
     else readable.push(friend)
   }

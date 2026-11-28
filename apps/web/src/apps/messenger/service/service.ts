@@ -50,6 +50,7 @@ import {
   type NewFriend,
   newCode,
   type OpenStep,
+  oldIncarnation,
   openInvite,
   PAIR_SECRET_BYTES,
   type PairEvent,
@@ -66,8 +67,10 @@ import {
   type RoomName,
   readRekey,
   rekeyBody,
+  removalsOf,
   type SealCrypto,
   type Sealer,
+  type SharedOp,
   type Signer,
   SYNC_MAIL_KIND,
   sealingKeyToKeep,
@@ -87,6 +90,14 @@ import type { Store } from '../../../platform/storage/storage.ts'
 import type { Wake } from '../../../platform/wake/wake.ts'
 import { createDataSync } from './data-sync.ts'
 import { DEVICE_KEYS, loadDevices } from './devices.ts'
+import {
+  cardOf,
+  type FriendCard,
+  fateOf,
+  MAX_WAITING_CARDS,
+  readCard,
+  renewsOnTake,
+} from './friend-cards.ts'
 import { createFriends, type FriendStore, nameOf } from './friends.ts'
 import { createIdentityMoves } from './identity-moves.ts'
 import {
@@ -730,8 +741,102 @@ export async function createMessenger(deps: MessengerDeps) {
     ...{ crypto, signer, store, clock, self, devices, mailbox, recipient: selfRecipient },
     stopped: () => closed,
     announce: () => selfSession?.announceSync(),
-    onChange: (view) => dataSync.apply(view),
+    onChange: async (view) => {
+      await dataSync.apply(view)
+      // A friendship whose card waited for its add may show now: not awaited, as taking it
+      // starts the friend's session, which may write to the log this change is still in.
+      if (waitingCards.size > 0) void takeCards([...waitingCards.values()]).catch(() => undefined)
+    },
+    cards: {
+      holds: () =>
+        friendList().flatMap((view) => (heldInc(view) === undefined ? [] : [view.inc as string])),
+      sendable: () => {
+        const shown = sharedLog.view().shown
+        return friendList().flatMap((view) =>
+          heldInc(view) !== undefined &&
+          view.removedYouAt === undefined &&
+          shown.get(view.id)?.inc === view.inc
+            ? [view.inc as string]
+            : [],
+        )
+      },
+      async card(inc) {
+        const view = friendList().find((record) => record.inc === inc)
+        if (view === undefined || heldInc(view) === undefined) return undefined
+        // A friend with one device has a log with no entries yet: it still says who they are.
+        return cardOf(view, devices.friendLog(view.id), await mailBook(view.id))
+      },
+      take: (cards) => takeCards(cards),
+    },
   })
+  /** The friendship a friend record holds a pair secret for, if any. */
+  function heldInc(view: FriendRecord): string | undefined {
+    return view.inc !== undefined && view.secret !== undefined ? view.inc : undefined
+  }
+
+  /**
+   * Cards from your other devices for friendships this device can't show yet, by incarnation:
+   * kept until the log shows them, as their adds may come in a later letter.
+   */
+  const storedWaiting = await store.get(KEYS.waitingCards)
+  const waitingCards = new Map<string, unknown>(
+    typeof storedWaiting === 'object' && storedWaiting !== null && !Array.isArray(storedWaiting)
+      ? Object.entries(storedWaiting).slice(-MAX_WAITING_CARDS)
+      : [],
+  )
+  let cardsQueue: Promise<unknown> = Promise.resolve()
+  /** Cards from another of your devices: each read on its own, taken, kept waiting or dropped. */
+  function takeCards(values: readonly unknown[]): Promise<void> {
+    const next = cardsQueue.then(async () => {
+      let waitingChanged = false
+      for (const value of values) {
+        const card = await readCard(crypto, self, value)
+        if (card === undefined) continue
+        const { inc } = card.record
+        const fate = fateOf(card, sharedLog.view(), (id) => friend(id)?.inc)
+        if (fate === 'wait') {
+          if (!waitingCards.has(inc)) {
+            waitingCards.set(inc, value)
+            const oldest = waitingCards.keys().next().value
+            if (waitingCards.size > MAX_WAITING_CARDS && oldest !== undefined)
+              waitingCards.delete(oldest)
+            waitingChanged = true
+          }
+          continue
+        }
+        if (waitingCards.delete(inc)) waitingChanged = true
+        if (fate === 'take' && !closed && !isBlocked(card.record.id)) await takeCard(card)
+      }
+      if (waitingChanged) await store.set(KEYS.waitingCards, Object.fromEntries(waitingCards))
+    })
+    cardsQueue = next.catch(() => undefined)
+    return next
+  }
+
+  /**
+   * A friendship made on another of your devices, taken here as a link would: the friend saved
+   * with their devices, sealing keys and Lighthouses, and met. On the device that writes your
+   * list, a secret made before a removal it knows of is replaced, as the device that sent it may
+   * not have heard and sealed it to the removed one too.
+   */
+  async function takeCard({ record, log, book }: FriendCard) {
+    if (friend(record.id) !== undefined) return
+    const renew = devices.isFirst() && renewsOnTake(record, removalsOf(devices.own()).values())
+    await devices.loadFriend(record.id)
+    await devices.takeFriend(record.id, log)
+    for (const key of Object.values(book.keys))
+      await heardKeys(record.id, { type: 'keys', device: key.device, sealing: key })
+    if (book.lighthouses.length > 0)
+      await heardKeys(record.id, { type: 'keys', device: record.id, lighthouses: book.lighthouses })
+    const pairRoomName = await pairRoom(crypto, self, record.id)
+    await addFriend({ ...record, ...(renew ? { renew: true } : {}) }, emptyLog(pairRoomName))
+    await saveFriends()
+    await dataSync.apply(sharedLog.view())
+    await meet(record.id)
+    sharedLog.holdsChanged()
+    if (renew) void checkMail().catch(() => undefined)
+  }
+
   /** Friends, petnames, mutes, blocks and the relay setting, in step through your shared log. */
   const dataSync = createDataSync({
     ...{ random: deps.random, shared: sharedLog, friend, setState, saveFriends },
@@ -1617,6 +1722,31 @@ export async function createMessenger(deps: MessengerDeps) {
     ]
   }
 
+  /**
+   * Friends from before your devices shared a log get the incarnation every device derives from
+   * their id, and an add, so your other devices learn of them and can be sent their cards. One
+   * the log already ended is left to be removed as any ended friendship is.
+   */
+  async function nameOldFriendships() {
+    const old = friendList().filter((view) => view.inc === undefined)
+    if (old.length === 0) return
+    const view = sharedLog.view()
+    const ops: SharedOp[] = []
+    for (const record of old) {
+      const inc = await oldIncarnation(crypto, record.id)
+      setState('friends', record.id, 'inc', inc)
+      if (!view.friendships.has(inc) && !view.ended.has(inc))
+        ops.push({
+          kind: 'add',
+          friend: record.id,
+          inc,
+          name: cleanHandle(record.handle).slice(0, MAX_HANDLE_LENGTH),
+        })
+    }
+    await saveFriends()
+    if (ops.length > 0) await sharedLog.write(ops).catch(() => undefined)
+  }
+
   /** A friend through an invite link, either way round: saved with all a link says of them. */
   async function befriendByLink(found: LinkFriend) {
     const view = await addFriend({
@@ -1696,6 +1826,7 @@ export async function createMessenger(deps: MessengerDeps) {
       },
       stopped: () => closed,
     })
+  await nameOldFriendships()
   // What the shared log already holds, applied: entries kept before a reload or a crash, or an
   // add and its tomb taken together, never show up as a change.
   await dataSync.apply(sharedLog.view()).catch(() => undefined)
