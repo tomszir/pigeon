@@ -240,6 +240,16 @@ const entryFields = (identity: PeerId, entry: Unsigned) => ({
 const typedEntryBytes = (identity: PeerId, epoch: number, entry: Unsigned) =>
   canonicalBytes({ v: ENTRY_CONTEXT, epoch, ...entryFields(identity, entry) } as Json)
 
+/**
+ * The bytes entries were signed over up to 0.8.3: the entry with no `v`, and no `epoch` in epoch
+ * 0. Checked, never signed. It can't be retired: every entry but a chain's last is fixed by the
+ * next one's signed `prev`, so a list begun before 0.8.4 can't be signed again (#287). Nothing
+ * else Pigeon signs has this shape, since every other kind carries a `v` or a `type`, and
+ * canonical JSON gives two different values different bytes.
+ */
+const untypedEntryBytes = (identity: PeerId, epoch: number, entry: Unsigned) =>
+  canonicalBytes({ ...(epoch === 0 ? {} : { epoch }), ...entryFields(identity, entry) } as Json)
+
 const recoveryBytes = (identity: PeerId, key: PeerId, at: number) =>
   canonicalBytes({ identity, type: 'recovery-key', key, at })
 
@@ -409,8 +419,12 @@ async function checkChain(
     const signature = base32DecodeExact(entry.sig)
     if (!named.ok || !signature.ok) return false
     if (entry.seq !== index + 1 || !bytesEqual(named.value, prev)) return false
-    const bytes = typedEntryBytes(identity, epoch, entry)
-    if (!(await crypto.verify(state.writer, signature.value, bytes))) return false
+    // As entries are signed now, then as they were signed up to 0.8.3.
+    const signed = (bytes: Uint8Array) => crypto.verify(state.writer, signature.value, bytes)
+    const holds =
+      (await signed(typedEntryBytes(identity, epoch, entry))) ||
+      (await signed(untypedEntryBytes(identity, epoch, entry)))
+    if (!holds) return false
     if (apply(state, entry) !== undefined) return false
     prev = signature.value
   }

@@ -17,6 +17,7 @@ Start with [docs/README.md](docs/README.md) for setup, run, and check commands.
 ## Pre-1.0 and security
 
 - **No legacy migrations:** Breaking wire or storage changes are allowed pre-1.0. Do not add dual-format parsers, compatibility shims, or upgrade conflict UIs for older releases.
+  - Exception: signatures fixed in place by a chain (device-log and chat entries signed untyped up to 0.8.3) stay verifiable. Check them, never sign them (#287).
 - **Self-found bugs:** Fix security bugs directly in normal commits or PRs. Do not spin up private GHSA forks before 1.0; keep [SECURITY.md](SECURITY.md) for external reports.
 - **Reviews:** Cap crypto and protocol reviews at one focused pass scoped to a 5–12 friend threat model. Do not file speculative edge-case or backlog dumps.
 

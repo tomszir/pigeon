@@ -59,6 +59,15 @@ const typedBytes = (log: string, entry: Omit<LogEntry, 'sig'>): Uint8Array =>
   canonicalBytes({ v: ENTRY_CONTEXT, ...entryFields(log, entry) })
 
 /**
+ * The bytes entries were signed over up to 0.8.3: the entry and its log, with no `v`. Checked,
+ * never signed. It can't be retired: entries signed this way stay in every chat begun before
+ * 0.8.4 and keep travelling to new devices and back to friends (#287). Nothing else Pigeon signs
+ * has this shape, since every other kind carries a `v` or a `type`.
+ */
+const untypedBytes = (log: string, entry: Omit<LogEntry, 'sig'>): Uint8Array =>
+  canonicalBytes(entryFields(log, entry))
+
+/**
  * What an entry is known by in its chat: its author and number. A chat holds one entry for each,
  * the first it saw, so this names it however its signature is spelled.
  */
@@ -156,10 +165,17 @@ export function isLogEntry(value: unknown): value is LogEntry {
   )
 }
 
-/** Whether `entry` is its author's, in `log`: signed over `typedBytes`. */
+/**
+ * Whether `entry` is its author's, in `log`: signed over `typedBytes`, as entries are signed now,
+ * or over `untypedBytes`, as they were up to 0.8.3.
+ */
 export async function verifyEntry(crypto: Crypto, log: string, entry: LogEntry): Promise<boolean> {
   const sig = base32DecodeExact(entry.sig)
-  return sig.ok && crypto.verify(entry.author, sig.value, typedBytes(log, entry))
+  if (!sig.ok) return false
+  return (
+    (await crypto.verify(entry.author, sig.value, typedBytes(log, entry))) ||
+    crypto.verify(entry.author, sig.value, untypedBytes(log, entry))
+  )
 }
 
 /**

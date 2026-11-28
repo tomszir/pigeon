@@ -212,7 +212,7 @@ describe('an entry’s signed bytes', () => {
     ).toBe(true)
   })
 
-  it('are taken in the typed shape, and in no other', async () => {
+  it('are taken in the typed shape, or as signed up to 0.8.3, and in no other', async () => {
     const unsigned = { author: mika.id, seq: 1, lamport: 1, at: 0, text: 'hi' }
     const over = async (value: Record<string, string | number>) => ({
       ...unsigned,
@@ -224,8 +224,9 @@ describe('an entry’s signed bytes', () => {
     expect(await take(await over({ v: 'pigeon/chat-entry/v1', log: 'pair:x', ...unsigned }))).toBe(
       1,
     )
+    // With no `v`, as Pigeons up to 0.8.3 signed them (#287).
+    expect(await take(await over({ log: 'pair:x', ...unsigned }))).toBe(1)
     for (const value of [
-      { log: 'pair:x', ...unsigned },
       { v: 'pigeon/device-entry/v1', log: 'pair:x', ...unsigned },
       { v: 'pigeon/chat-entry/v2', log: 'pair:x', ...unsigned },
       { type: 'chat-entry', log: 'pair:x', ...unsigned },
