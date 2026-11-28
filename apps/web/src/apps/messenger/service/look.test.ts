@@ -2,7 +2,7 @@
 // `./look-cases.ts`: every small store over three tags in two lists, every way a sender can put
 // while the look reads, and a Lighthouse that stops answering a list or a get partway.
 import { describe, expect, it } from 'vitest'
-import { readLighthouse } from './look.ts'
+import { MAX_LOOK_ITEMS, MAX_LOOK_PAGES, readLighthouse } from './look.ts'
 import { checkLooks, FETCH_RULES, type LookWith, modelLook } from './look-cases.ts'
 
 /**
@@ -63,5 +63,54 @@ describe('a look over several lists', () => {
       )
       expect(result.complete).toBe(false)
     }
+  })
+
+  describe('a Lighthouse that lists without end', () => {
+    it('is read to the item cap, and the rest is left for the next look', async () => {
+      let next = 0
+      let handled = 0
+      const result = await readLighthouse(
+        ['a'],
+        0,
+        async () => ({
+          items: Array.from({ length: 256 }, () => ({ id: `b${++next}`, tag: 'a', size: 1 })),
+          cursor: next,
+          more: true,
+        }),
+        async () => {
+          handled += 1
+          return { kind: 'done' }
+        },
+      )
+      expect(handled).toBe(MAX_LOOK_ITEMS)
+      expect(result).toMatchObject({ complete: false, capped: true, cursor: 0 })
+    })
+
+    it('is read to the page cap when it lists nothing and says there is more', async () => {
+      let asked = 0
+      const result = await readLighthouse(
+        ['a'],
+        0,
+        async () => ({ items: [], cursor: ++asked, more: true }),
+        async () => ({ kind: 'done' }),
+      )
+      expect(asked).toBe(MAX_LOOK_PAGES)
+      expect(result).toMatchObject({ complete: false, capped: true })
+    })
+
+    it('finishes a list of exactly the cap, which is not endless', async () => {
+      const result = await readLighthouse(
+        ['a'],
+        0,
+        async () => ({
+          items: Array.from({ length: 4 }, (_, i) => ({ id: `b${i}`, tag: 'a', size: 1 })),
+          cursor: 4,
+          more: false,
+        }),
+        async () => ({ kind: 'done' }),
+        { maxItems: 4 },
+      )
+      expect(result).toMatchObject({ complete: true, capped: false, cursor: 4 })
+    })
   })
 })

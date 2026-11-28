@@ -4,7 +4,23 @@
 // as anything had been listed before its last page was asked for, since a blob put after that has
 // a later seq. Saving the furthest would pass a blob put under a list that finished while another
 // was still reading.
+//
+// A look is capped, as a Lighthouse can list without end: at `MAX_LOOK_ITEMS` blobs handled and
+// `MAX_LOOK_PAGES` pages asked for. At either it stops, saves nothing and leaves the rest for the
+// next look, which finds what this one took already dropped.
 import { MAX_LIST_TAGS } from '@pigeon/core'
+
+/**
+ * Blobs one look handles at one Lighthouse: four pages of 256, under 64 MiB to get at 64 KiB each,
+ * and well over a day of mail for 12 friends. Whatever's past it waits for the next look.
+ */
+export const MAX_LOOK_ITEMS = 1000
+/**
+ * Pages one look asks one Lighthouse for. A page holds at most `LIST_PAGE` blobs, so this bounds
+ * a Lighthouse that lists nothing and says there's more; a look that reads every list to its end
+ * asks for a few pages per list, and a list takes 512 tags.
+ */
+export const MAX_LOOK_PAGES = 64
 
 /** What one look read at one Lighthouse, and the tags it listed there. */
 export interface Looked {
@@ -35,6 +51,8 @@ export type ItemOutcome =
 export interface LookResult {
   /** Every list was read to its end, nothing failed and nothing was left: save `cursor`. */
   readonly complete: boolean
+  /** The look stopped at its cap, with more listed or still to ask for. */
+  readonly capped: boolean
   /** The cursor to save, when complete. */
   readonly cursor: number
   /** The furthest cursor any list was answered with. */
@@ -58,24 +76,44 @@ export async function readLighthouse(
   cursor: number,
   list: (tags: readonly string[], cursor: number) => Promise<ListedPage | undefined>,
   item: (listed: ListedPage['items'][number]) => Promise<ItemOutcome>,
-  options: { readonly tagsPerList?: number; readonly stopped?: () => boolean } = {},
+  options: {
+    readonly tagsPerList?: number
+    readonly maxItems?: number
+    readonly maxPages?: number
+    readonly stopped?: () => boolean
+  } = {},
 ): Promise<LookResult> {
   const perList = options.tagsPerList ?? MAX_LIST_TAGS
+  const maxItems = options.maxItems ?? MAX_LOOK_ITEMS
+  const maxPages = options.maxPages ?? MAX_LOOK_PAGES
+  let handled = 0
+  let pages = 0
+  let capped = false
   const lists: List[] = []
   for (let start = 0; start < tags.length; start += perList)
     lists.push({ tags: tags.slice(start, start + perList), at: cursor, done: false, proven: 0 })
   let seen = cursor
   let held = false
-  const unfinished = (): LookResult => ({ complete: false, cursor, listedTo: seen })
+  const unfinished = (): LookResult => ({ complete: false, capped, cursor, listedTo: seen })
 
   /** One page of `entry`; false when it couldn't be read. */
   const page = async (entry: List): Promise<boolean> => {
     if (options.stopped?.() === true) return false
+    if (pages >= maxPages) {
+      capped = true
+      return false
+    }
+    pages += 1
     // Anything put after this is asked for has a later seq than anything listed before it.
     const before = seen
     const listed = await list(entry.tags, entry.at)
     if (listed === undefined) return false
     for (const one of listed.items) {
+      if (handled >= maxItems) {
+        capped = true
+        return false
+      }
+      handled += 1
       const outcome = await item(one)
       if (outcome.kind === 'failed') return false
       if (outcome.kind === 'held') held = true
@@ -102,5 +140,5 @@ export async function readLighthouse(
   if (held) return unfinished()
   // The least over every list, so nothing a list hasn't listed is passed by.
   const least = lists.length === 0 ? cursor : Math.min(...lists.map((entry) => entry.proven))
-  return { complete: true, cursor: Math.max(cursor, least), listedTo: seen }
+  return { complete: true, capped: false, cursor: Math.max(cursor, least), listedTo: seen }
 }
