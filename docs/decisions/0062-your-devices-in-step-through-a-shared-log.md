@@ -47,6 +47,10 @@ A model of the design and its alternatives, `verification/models/device-sync/`, 
 - **After the fifth review round**, also refined: the threshold moved from a `removal-threshold` entry in your shared log, which friends never received, into the removal's own device-log `at`, so a friend judges a removed device's first secret by the same threshold as your devices. A stolen device that stamped an entry far ahead while on the list pushes that `at` out as far, so its chat messages dated before it keep counting after the removal; that is accepted, and chat measures nothing but `at`.
 - **After the review of the first build**, also refined: fold reads only kinds it owns, so a kind name like `__proto__` or `constructor` is unreadable, never a failure; a device settles a re-pair race only on the friendship it has seen the friend in. Also: a summary gives the highest number held, not the highest unbroken, and one digest of the entries held up to it (no list of missing numbers), so a removed device skipping a number can't keep your devices sending, and an entry a device won't act on is still kept and counted; the per-author cap is on entry numbers, so devices never refuse different entries and resend them to each other for ever; every string another device controls (kind and setting names, friend, person, incarnation, link and request ids) is looked up only as a name the table itself holds; a change's stamp follows only entries that count, so a removed device's entry stamped at the cap can't push later changes there; an entry above the cap counts for nothing (kept for catching up) and a device's own stamps stop at it. A device that still counts can stamp at the cap and freeze one register's order to device ids; that is accepted, and a causal pointer, considered for it, was not taken.
 - **After the review of the threshold in the device log**, also refined: a removal's `at` follows only the removed device's entries that count and stops at the cap, so an entry it stamped above the cap while still on the list, which counts for nothing, can't push the removal past the whole numbers a device log takes and leave the device impossible to remove.
+- **As built, step 2 (#281):** pair secrets travel as friend cards beside the log (docs/protocol.md, Friend cards), and the replacement rounds stay as they were. They already carry both sides' device logs, send a changed winner to both sides, and never let a removed device's proposal win once heard. What the chain and its markers were for is covered as follows:
+  - **Renewing what a removed device may have read:** for secrets moved by rounds, the writer's `renew` and the `begun` rule, as before. For secrets carried by cards, each card's `knows` (the removals every letter on its way had heard of), which the writer renews against. The marker is kept per secret, unsigned, since cards travel only between your own devices.
+  - **Not built:** signed first secrets chosen earliest-first, removal markers signed into every proposal, and the whole chain per friendship. See the residuals below.
+  - **Friends from before the shared log** are added on every device (the union), not listed for the person to settle.
 
 ## Consequences
 
@@ -61,7 +65,9 @@ What it accepts, each set out in the design note:
 - two devices pairing again with one friend at once, connecting until the friend is seen in one;
 - a removed device's last changes the writer never held, when its clock ran fast;
 - an older Pigeon on the list missing an unfriend until it updates;
-- a person settling friends that diverged before the update;
+- friends that diverged before the update coming back as a union: one unfriended on a device before the update returns from a device that still held it;
+- a device two or more replacement rounds behind (away through two removals, say) staying apart from that friend until you pair again, since only the round before is kept;
+- a first secret a removed device forges before your devices hear of its removal being taken by a device that lacks that friendship (an own-device consistency game, 0064); the friend never holds it, so nothing is read, and pairing again mends it;
 - Lighthouses seeing how often you change things;
 - approvals waiting for the link's maker.
 
