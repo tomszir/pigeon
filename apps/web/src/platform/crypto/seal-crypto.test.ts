@@ -1,4 +1,13 @@
-import { bindSealingKey, openMail, sealMail, verifySealingKey } from '@pigeon/core'
+import {
+  bindSealingKey,
+  checkBell,
+  MAX_BELL_BYTES,
+  MAX_BELL_DEVICES,
+  openMail,
+  sealBell,
+  sealMail,
+  verifySealingKey,
+} from '@pigeon/core'
 import { describe, expect, it } from 'vitest'
 import { createBrowserCrypto, generateIdentity, signerFor } from './browser-crypto.ts'
 import { createWebSealCrypto, generateSealingKey, sealerFor } from './seal-crypto.ts'
@@ -134,6 +143,48 @@ describe('sealing with WebCrypto', () => {
     })
     const copy = btoa(JSON.stringify({ ...outer, wraps: compressed }))
     expect((await openMail(crypto, seal, sealerFor(phone.key), copy, expected)).ok).toBe(false)
+  })
+
+  it('seals a bell to 8 real devices, with the longest ids, under 3 KB, which each opens', async () => {
+    const crypto = createBrowserCrypto()
+    const seal = createWebSealCrypto()
+    const writer = signerFor(await generateIdentity())
+    const devices = await Promise.all(
+      Array.from({ length: MAX_BELL_DEVICES }, async () => {
+        const key = await generateSealingKey()
+        const signer = signerFor(await generateIdentity())
+        return { key, binding: await bindSealingKey(signer, sealerFor(key)) }
+      }),
+    )
+    const to = signerFor(await generateIdentity()).id
+    const space = 'x'.repeat(128)
+    const at = Date.UTC(2026, 10, 28, 12)
+    const bell = await sealBell(
+      seal,
+      writer,
+      {
+        sender: writer.id,
+        to,
+        id: 'b'.repeat(64),
+        at,
+        head: { epoch: 2 ** 31, seq: 2 ** 31 },
+        ring: { kind: 'letter', space, id: 'l'.repeat(64) },
+      },
+      devices.map((device) => device.binding),
+    )
+    if (!bell.ok) throw new Error(bell.error)
+    const bytes = Uint8Array.from(atob(bell.value), (c) => c.charCodeAt(0))
+    expect(bytes.length).toBeLessThanOrEqual(MAX_BELL_BYTES)
+    for (const device of devices) {
+      const verdict = await checkBell(crypto, seal, sealerFor(device.key), bytes, {
+        to,
+        now: at,
+        spaces: new Map([[space, { name: 'Toms', devices: [writer.id] }]]),
+        names: true,
+        shown: () => false,
+      })
+      expect(verdict).toMatchObject({ show: 'name', name: 'Toms' })
+    }
   })
 
   it('keeps a sealing key’s private half unreadable, even by the page', async () => {

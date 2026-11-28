@@ -846,6 +846,7 @@ Chats and guestbooks are signed append-only logs.
 | `invite-answer` | the maker's answer                                                           |
 | `letter`        | chat entries                                                                 |
 | `rekey`         | replacing a secret                                                           |
+| `bell`          | a put's bell, relayed as a push and never stored (see Bells)                 |
 | `pair`, `link`  | a live code's answer, handed over the connection, never left at a Lighthouse |
 
 ### Sealing
@@ -898,7 +899,7 @@ Chats and guestbooks are signed append-only logs.
 
 ### Push at a Lighthouse
 
-A device that turned push on registers a Web Push subscription at up to two of its own Lighthouses, and a put's `bell` is relayed to it ([ADR-0068](decisions/0068-notifications-while-pigeon-is-closed.md)). The device side comes with #312.
+A device that turned push on registers a Web Push subscription at up to two of its own Lighthouses, and a put's `bell` is relayed to it ([ADR-0068](decisions/0068-notifications-while-pigeon-is-closed.md)). Registering and the service worker come with #312.
 
 - `push-add { endpoint, keys, vapid, tags, seconds, drop }`:
 
@@ -924,6 +925,34 @@ A device that turned push on registers a Web Push subscription at up to two of i
 - A retry of a blob held pushes nothing, nor does a put without a bell.
 - One push per subscription per 15 seconds. A bell that comes sooner waits, and a later one replaces it.
 - A subscription ends at `until`, on `push-drop`, on a 404 or 410, or after 5 failed pushes in a row (any other answer, a redirect or no answer). A push that goes through resets the count.
+
+### Bells
+
+A `mail:bell` letter that a put carries for the recipient's service worker to say who wrote ([ADR-0068](decisions/0068-notifications-while-pigeon-is-closed.md)). Built in `@pigeon/core` (`mail/bell.ts`).
+
+- Always `v: 2`, sealed to the first 8 of the blob's devices whose keys have `hpke`. Never Olm. At most 3 KB: 2,798 bytes for 8 devices with the longest ids.
+- Its body is exactly one of:
+  - `{ kind: "letter", space, id }`: `space` is the chat's id (1 to 128 characters), `id` the letter's
+  - `{ kind: "invite", id }`: `id` the request's
+- `to` is the recipient's identity, `date` the UTC date of `at`, and the bell's own `id` is random. A letter put again carries a new bell with the same body.
+- Carried on each put of a `letter` to a friend and of an `invite` request. Never on a receipt, `self`, `sync`, `rekey`, `farewell` or `invite-answer`, or on a letter's copy to your own devices.
+- One bell for every Lighthouse a put goes to, so a device pushed by two shows them as one.
+- A Lighthouse from before push passes over `bell` and stores the blob. One that calls a put with `bell` malformed is put to again without it, so mail never depends on a bell.
+- The worker's checks (`checkBell`), in order:
+
+| #   | The push                                                                                            | Shows                                 | Junk |
+| --- | --------------------------------------------------------------------------------------------------- | ------------------------------------- | ---- |
+| 1   | not `v: 2`, or its `commit` names a kind other than `mail:bell` (checked before the content opens)  | plain                                 | yes  |
+| 2   | no wrap opens with this device's sealing key                                                        | plain                                 | yes  |
+| 3   | the signature doesn't hold for `from`, `to` isn't this identity, or body or `date` is off its shape | plain                                 | yes  |
+|     | the same `from` and body `id` as a bell already shown                                               | as below, replacing it                | no   |
+| 4   | an `invite`                                                                                         | plain ("Someone asked to be friends") | no   |
+|     | `at` more than two days from now                                                                    | plain                                 | no   |
+|     | a `letter` whose `space` isn't in the worker's table, or whose `from` isn't on that space's list    | plain                                 | no   |
+|     | Show Names off                                                                                      | plain                                 | no   |
+|     | otherwise                                                                                           | the space's name from the table       | no   |
+
+- Plain is "Pigeon: new mail". A notification's tag is `space`, or for an invite the `sender`.
 
 ### Claims
 

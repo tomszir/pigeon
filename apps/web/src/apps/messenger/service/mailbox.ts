@@ -17,16 +17,19 @@ import {
   type Letter,
   type LighthouseAddress,
   type LighthouseClient,
+  type LighthouseReply,
   type LogHead,
   MAX_MAIL_MS,
   type MailKind,
   mailTag,
   openMail,
   type PeerId,
+  type Ring,
   type SealCrypto,
   type Sealer,
   type SealingKey,
   type Signer,
+  sealBell,
   sealMail,
   utcDate,
 } from '@pigeon/core'
@@ -191,6 +194,9 @@ export interface Mailbox {
   forget(identity: PeerId): Promise<void>
 }
 
+const isMalformed = (reply: LighthouseReply) =>
+  reply.type === 'error' && reply.error === 'malformed'
+
 const secretBytes = (secret: string): Uint8Array | undefined => {
   const bytes = base32Decode(secret)
   return bytes.ok ? bytes.value : undefined
@@ -257,17 +263,47 @@ export function createMailbox(deps: MailboxDeps): Mailbox {
     const tag = await tagFor(crypto, to.tags, to.secret, to.identity, date)
     if (tag === undefined) return stored
     const drops = await dropHashes(crypto, sealed.value)
+    const ring = ringFor(kind, id, body, to)
+    // One bell for every Lighthouse, so a device pushed by two shows them as one.
+    const bell =
+      ring === undefined
+        ? undefined
+        : await sealBell(
+            deps.seal,
+            deps.signer,
+            { sender: deps.self, to: to.identity, id: newId(), at, head: deps.head(), ring },
+            devices,
+          )
+    const request = {
+      type: 'put',
+      tag,
+      blob: sealed.value.blob,
+      expires: at + EXPIRES_MS,
+      drops,
+    } as const
     for (const lighthouse of to.lighthouses) {
-      const answer = await deps.client(lighthouse).request({
-        type: 'put',
-        tag,
-        blob: sealed.value.blob,
-        expires: at + EXPIRES_MS,
-        drops,
-      })
+      const client = deps.client(lighthouse)
+      let answer = await client.request(
+        bell?.ok === true ? { ...request, bell: bell.value } : request,
+      )
+      // Mail never depends on a bell: one a Lighthouse won't take is left off, and put again.
+      if (bell?.ok === true && answer.ok && isMalformed(answer.value))
+        answer = await client.request(request)
       if (answer.ok && answer.value.type === 'stored') stored.push(lighthouse)
     }
     return stored
+  }
+
+  /**
+   * What a put's bell rings for (ADR-0068): a letter to a friend, and a request through an
+   * invite link. Nothing else carries one: no receipt, `self`, `sync`, `rekey`, `farewell` or
+   * answer, and no copy of a letter to your own devices.
+   */
+  function ringFor(kind: MailKind, id: string, body: Json, to: Recipient): Ring | undefined {
+    if (kind === 'invite') return { kind: 'invite', id }
+    if (kind !== 'letter' || to.identity === deps.self || to.tags !== undefined) return undefined
+    const space = (body as { log?: unknown } | null)?.log
+    return typeof space === 'string' ? { kind: 'letter', space, id } : undefined
   }
 
   const newId = () => base32Encode(deps.random(10))
