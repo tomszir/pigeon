@@ -106,7 +106,7 @@ Not checked, and made by the build on real devices (see Checks the build must ma
   - at most one push per subscription per 15 seconds, a later bell replacing an earlier one that waits
   - a put's reply never depends on any of this, and goes first, as with waits
 - **What the push service sees,** and may keep: the endpoint (so the device, and through it the account or Apple ID the platform ties it to), the sending Lighthouse's address, the time, the fixed size, and the constant TTL, Urgency and Topic. Not the bell, a name, a chat or a count.
-- **The Lighthouse's endpoint use.** It sends only to an `https` endpoint on a public host ([protocol.md](../protocol.md#lighthouses-you-didnt-choose)) whose domain is on its list of push services (default: `*.push.apple.com`, `fcm.googleapis.com`, `updates.push.services.mozilla.com`, `*.notify.windows.com`). No redirects. Otherwise a registration is `malformed`, so a client can't aim a Lighthouse at an address on its own network.
+- **The Lighthouse's endpoint use.** It sends only to an `https` endpoint on a public host ([protocol.md](../protocol.md#lighthouses-you-didnt-choose)) whose domain is on its list of push services (default: `*.push.apple.com`, `fcm.googleapis.com`, `*.google.com`, `updates.push.services.mozilla.com`, `*.notify.windows.com`; `*.google.com` added by #308, since desktop Chrome subscribes at `jmt17.google.com`). No redirects. Otherwise a registration is `malformed`, so a client can't aim a Lighthouse at an address on its own network.
 
 ### What the worker does
 
@@ -172,6 +172,25 @@ Each is tried on a real iPhone (Home Screen app), an Android phone with Chrome, 
 | Whether a push arrives with the whole desktop browser quit, for Chrome, Edge and Firefox                                                                           | The record says which desktops get it. Phones are unaffected                                                                                    |
 | The worker's checks, notification `tag` replacement, and revocation behaviour on iPhone: a bell that opens, a junk push, a repeat                                  | The worker's rules are changed here before they are built                                                                                       |
 | The RFC 8291 payload the Lighthouse builds, against the RFC's test vector and the three services                                                                   | Not shipped until it passes                                                                                                                     |
+
+#### Results from #308 (2026-11-28)
+
+The Lighthouse-side checks, with a throwaway page and sender that weren't merged. Tokens carry no `iat`, so a token signed 13 days ahead is indistinguishable from one signed at use with the same `exp`. The check is what each service takes for `exp`, `sub` and the body.
+
+| Check                                                     | Google: desktop Chromium 155, headless                                                                                    | Mozilla: autopush, Firefox headless                        | Apple, Microsoft (Edge) |
+| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- | ----------------------- |
+| Push host                                                 | `jmt17.google.com/fcm/send/…`, three subscriptions out of three. The same push through `fcm.googleapis.com` was taken too | `updates.push.services.mozilla.com`                        | Deferred to #312        |
+| Token `exp` 5 minutes, 23 h 50 min and exactly 24 h ahead | Taken (201) and delivered                                                                                                 | Taken (201) and delivered                                  | Deferred to #312        |
+| An `iat` of 13 days ago                                   | Taken and delivered                                                                                                       | Taken and delivered                                        | Deferred to #312        |
+| `sub` as `https:` and as `mailto:`                        | Both taken                                                                                                                | Both taken                                                 | Deferred to #312        |
+| `exp` more than 24 h ahead                                | Refused (403)                                                                                                             | Refused (401)                                              | Deferred to #312        |
+| `exp` passed                                              | Refused (403) a minute after                                                                                              | Taken a minute after, refused (401) from two minutes after | Deferred to #312        |
+| Another push key                                          | Refused (403)                                                                                                             | Refused (401)                                              | Deferred to #312        |
+| RFC 8291 body padded to 4,096 octets                      | Delivered, and opened by the service worker                                                                               | Delivered, and opened by the service worker                | Deferred to #312        |
+
+- The RFC 8291 payload matches appendix A byte for byte (`apps/lighthouse/src/platform/web-push.test.ts`).
+- The allowlist didn't name Chrome's host. `*.google.com` is added above.
+- Apple (iPhone Home Screen app) and Microsoft (Edge) need the maintainer's devices, and run with #312's on-device checks. A refusal there still sends this record back for amendment.
 
 ### Keys and libraries
 
