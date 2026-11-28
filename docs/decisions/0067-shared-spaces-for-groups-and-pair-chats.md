@@ -80,7 +80,7 @@ Option C, with the rest of a space as below.
 | `name`  | `{ name }`               | renames the group                                                                                                               |
 | `rekey` | `{ gen, check }`         | a new secret, `gen` one higher                                                                                                  |
 | `pin`   | `{}`                     | the first entry of a new owner epoch. Changes nothing else                                                                      |
-| `close` | `{}`                     | ends the group. Nothing after it counts. The owner leaves this way                                                              |
+| `close` | `{}`                     | ends the group. Nothing but a `pin` follows it. The owner leaves this way                                                       |
 
 - `check` is base32 HMAC-SHA256(secret, `pigeon/space/v1/check`). It lets anyone holding the chain check a secret that any member forwarded, without the secret ever going into an entry.
 - **An entry counts only when signed by the writer of its own `epoch`**, an epoch in the owner's device log as the verifier holds it.
@@ -99,6 +99,7 @@ Let E be the owner's newest device-log epoch that a device holds.
     - Before it pins, it shows the person every member the chain adds, newest first with their dates.
     - Anyone they don't recognise gets a tomb, sent in the same letter as the pin, so no member takes the pin without them.
     - It then chains to the best head it holds: the longest chain, with forks settled as above.
+- **A closed group is pinned too.** Only a `pin` may follow a `close`. A closed group reads `waiting` after a recovery and `closed` again once pinned. Nothing is sealed either way. Letting an older epoch's `close` count past E would let a writer the recovery replaced close the group.
 - **A recovery is the usual way to replace a lost writer,** so every group the person owns waits until their new device runs with it. Groups they are only a member of don't wait.
 
 ### Tombs
@@ -108,7 +109,7 @@ Let E be the owner's newest device-log epoch that a device holds.
   - It counts when `device` is on `by`'s device log and counts under [protocol.md](../protocol.md)'s Removed devices rule. A tomb naming the owner counts for nothing.
   - `upto` maps each of `member`'s devices to the highest chat `seq` of theirs that the signer held. At most 16 devices, sorted.
 - **A tomb ends its incarnation for good.** It may arrive before its `add` and is kept until the `add` arrives. Only a new `add`, with a new `inc`, brings the member back.
-- At most 1,000 tombs per space.
+- At most 1,000 tombs per signer (the owner, or a member for their own leaves) in a space. With one cap per space, a member could fill it with leaves of made-up incarnations and block the owner's removals of everyone else.
 - **The cut.** While a member has no live incarnation, their chat entries count only up to the cut:
   - for each tombed incarnation, the lowest `upto` over its tombs, per device
   - then the highest of those over their incarnations
@@ -256,6 +257,11 @@ One pass, scoped to [0064](0064-threat-model-for-friends-and-small-groups.md), b
 - Lighthouse statements say how they first go out and what is used meanwhile.
 - Pair chats gain `mail:keys` in 0.10.0.
 
+### As built (#305)
+
+- A `pin` may follow a `close`, so a closed group waits after an owner recovery and is closed again once pinned (The chain after a recovery).
+- The tomb cap is per signer, not per space (Tombs).
+
 ### Model
 
 #### A member, per (space, member)
@@ -264,18 +270,18 @@ One pass, scoped to [0064](0064-threat-model-for-friends-and-small-groups.md), b
 | -------- | ---------------------------------------------------- | -------------------------------------------------------------------------- |
 | `out`    | start, or a counting tomb ends their last live `inc` | an `add` in the counting chain names an `inc` no counting tomb names: `in` |
 | `in`     | as above                                             | every live `inc` tombed: `out`, with the cut. `close`: `closed`            |
-| `closed` | the counting chain holds `close`                     | never                                                                      |
+| `closed` | the counting chain holds `close`                     | never (while a recovery waits for its `pin`, the group is `waiting`)       |
 
 - The owner is `in` from `open` until `close`.
 - Two live incarnations of one member (re-added before the tomb was heard) count as one membership.
 
 #### A group, per device
 
-| State     | Entered when                                                                 | Left when                                                              |
-| --------- | ---------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| `waiting` | the owner's newest epoch has no chain entry (see The chain after a recovery) | its writer's `pin` arrives: `open`                                     |
-| `open`    | the chain counts, holding `open`                                             | `close` counts: `closed`. A newer owner epoch with no entry: `waiting` |
-| `closed`  | `close` counts                                                               | never. Read-only, nothing sealed, rooms left                           |
+| State     | Entered when                                                                 | Left when                                                                                                            |
+| --------- | ---------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `waiting` | the owner's newest epoch has no chain entry (see The chain after a recovery) | its writer's `pin` arrives: `open`, or `closed` if the chain holds `close`                                           |
+| `open`    | the chain counts, holding `open`                                             | `close` counts: `closed`. A newer owner epoch with no entry: `waiting`                                               |
+| `closed`  | `close` counts                                                               | a newer owner epoch with no entry: `waiting`, then `closed` again once pinned. Read-only, nothing sealed, rooms left |
 
 #### A member's device
 

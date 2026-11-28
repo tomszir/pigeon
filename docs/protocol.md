@@ -22,10 +22,11 @@ How peers identify themselves, find each other, and exchange messages, letters a
   - An Ed25519 signature's S must be below the group order (RFC 8032). Every `Crypto` checks this before verifying.
 - Device logs and chat entries compare, chain and order signatures by their decoded bytes, never by text. A tie between two recovers is settled in the order of those bytes' base32 spelling.
 - Every signature says what it's for. Its signed bytes carry a `v` naming its kind and version (`pigeon/letter/v1`, `pigeon/sealing-key/v1`, ...), or a `type` for a device log's recovery key and recovers. Nothing signed for one purpose verifies as another.
-- Device-log entries are signed with `v: "pigeon/device-entry/v1"` (with `epoch`, even in epoch 0). Chat entries use `v: "pigeon/chat-entry/v1"` (see Logs). Only the typed form is taken: the verifier builds the bytes itself from the entry's fields.
+- Device-log entries are signed with `v: "pigeon/device-entry/v1"` (with `epoch`, even in epoch 0). Chat entries use `v: "pigeon/chat-entry/v1"` (see Logs). A group's chain entries use `v: "pigeon/space-entry/v1"` and its tombs `v: "pigeon/space-tomb/v1"` (see Group spaces). Only the typed form is taken: the verifier builds the bytes itself from the entry's fields.
 - Signed fields are frozen per `v`:
   - Device-log entry: exactly `identity`, `epoch`, `seq`, `prev`, `kind`, `device`, `name`, `at` (and `v`).
   - Chat entry: `log`, `author`, `seq`, `lamport`, `at`, `text` (and `v`).
+  - Space entry: `space`, `owner`, `epoch`, `seq`, `prev`, `kind`, the kind's fields, `at` (and `v`). Space tomb: `space`, `member`, `inc`, `by`, `device`, `upto`, `at` (and `v`). An object with any other field is refused.
   - A new signed field fails on every released Pigeon. A field left unsigned can be stripped by any relay.
   - So a new form needs a new `v`, taken by a released Pigeon before any Pigeon signs it (the typed form was taken from 0.8.2 and signed from 0.8.4).
 
@@ -748,6 +749,50 @@ A secret that may be known beyond the devices that should hold it is replaced wi
   - Your codes leave their `pair-request` unanswered and never show it.
   - An invite of theirs you open is refused before anything is agreed.
 - Petnames and mutes are kept in step across your own devices (see Your shared log) and never sent to friends.
+
+## Group spaces
+
+A group's member list ([ADR-0067](decisions/0067-shared-spaces-for-groups-and-pair-chats.md)): a chain only the owner's list writer signs, and a grow-only set of tombs. Built in `@pigeon/core` (`spaces/`). `mail:space`, the space room and the Messenger don't use it yet.
+
+### Ids and checks
+
+- A group id is base32 of the first 16 bytes of SHA-256(`pigeon/space/v1/id/` + owner identity + `/` + nonce), where the nonce is 16 random bytes in base32. An `open` under any other id counts for nothing.
+- The secret is 32 random bytes, numbered by `gen` (0 from `open`). The chain holds only its `check`: base32 HMAC-SHA256(secret, `pigeon/space/v1/check`). A secret is taken when its check's decoded bytes match.
+
+### The chain
+
+- An entry is `{ v: "pigeon/space-entry/v1", space, owner, epoch, seq, prev, kind, ...fields, at, sig }`, signed by the writer of the owner's device-log `epoch` over everything but `sig`.
+  - `seq` counts from 1, at most 1,000. `prev` is the signature of the entry before, `""` at `seq` 1.
+  - `at` is the writer's clock. It orders nothing.
+
+| Kind    | Fields                   | Effect                                                                          |
+| ------- | ------------------------ | ------------------------------------------------------------------------------- |
+| `open`  | `{ nonce, name, check }` | `seq` 1 only. The owner is a member until `close`, and can't be added or tombed |
+| `add`   | `{ member, inc, name }`  | `member` is in as incarnation `inc` (16 random bytes, used once per chain)      |
+| `name`  | `{ name }`               | renames the group                                                               |
+| `rekey` | `{ gen, check }`         | a new secret, `gen` one past the last                                           |
+| `pin`   | `{}`                     | the first entry of a newer owner epoch. Only a pin may be one                   |
+| `close` | `{}`                     | ends the group. Only a pin follows it                                           |
+
+- Names are 1 to 32 characters, signed and shown stripped as handles are (see Names and pictures).
+- Which entries count:
+  - Only ones signed by the writer of their own epoch, in the owner's device log as held.
+  - Of two under one `seq`: the newer epoch, then the lower decoded signature bytes, with everything after it.
+  - With E the owner's newest epoch held, the chain counts up to its newest entry for E, with everything it chains back through. Older-epoch entries past that count for nothing.
+  - No entry for E (a recovery since the last pin): the group waits, nothing counts and nothing is sealed, until E's writer signs a `pin`. It chains to the head it held when it signed the `recover`, or the best head it holds. A closed group is pinned too, and is closed again.
+- Only the writer counts live members (at most 12, the owner included). Receivers take what the writer signed.
+- A device keeps at most 1,000 entries per owner epoch. The writer keeps `seq` 999 for a `close` and 1,000 for the pin after it, so a full group can still be closed and pinned.
+- An entry or tomb whose signer's device log isn't held yet (a new epoch, a newly linked device) isn't kept. Merge device logs first, and offer it again once they arrive.
+
+### Tombs
+
+- A tomb is `{ v: "pigeon/space-tomb/v1", space, member, inc, by, device, upto, at, sig }`, signed by `device` over everything but `sig`.
+  - `by` is `member` for a leave or the owner for a removal. A tomb naming the owner, or by anyone else, counts for nothing and isn't kept.
+  - `upto` maps each of `member`'s devices to the highest chat `seq` of theirs the signer held: at most 16.
+  - It counts when `device` is or was on `by`'s device log, under Removed devices: one stamped at or after its device's removal counts for nothing.
+- A counting tomb ends its incarnation for good. It's kept before its `add` arrives. Only a new `add`, with a new `inc`, brings the member back.
+- Each identity signs at most 1,000 tombs in a space, so a member's own leaves can't crowd out the owner's removals.
+- The cut, for a member with counting tombs and no live incarnation: per incarnation, the lowest `upto` over its tombs for each device named; then per device, the highest over their incarnations. Their chat entries count up to it. A device no tomb names gets nothing.
 
 ## Logs
 

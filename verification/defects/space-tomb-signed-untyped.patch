@@ -1,0 +1,16 @@
+defect: a space tomb is signed with no `v` so it doesn't say what it is
+test: packages/core src/devices/entry-signing.test.ts
+expect: signs space entries and tombs saying what they are
+
+diff --git a/packages/core/src/spaces/space-entry.ts b/packages/core/src/spaces/space-entry.ts
+index bbeffdd..b8d380b 100644
+--- a/packages/core/src/spaces/space-entry.ts
++++ b/packages/core/src/spaces/space-entry.ts
+@@ -211,7 +211,6 @@ export const spaceEntryBytes = (entry: UnsignedSpaceEntry): Uint8Array =>
+ /** The bytes a tomb is signed over: what it is, its space, and itself. */
+ export const spaceTombBytes = (tomb: UnsignedSpaceTomb): Uint8Array =>
+   canonicalBytes({
+-    v: SPACE_TOMB_CONTEXT,
+     space: tomb.space,
+     member: tomb.member,
+     inc: tomb.inc,
