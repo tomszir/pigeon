@@ -479,12 +479,15 @@ export async function openSealed(
     const { sig, ...fieldsOnly } = letter
     const signature = base32DecodeExact(sig)
     if (!signature.ok) return err('malformed')
-    const valid = await crypto.verify(
-      letter.from,
-      signature.value,
-      canonicalBytes(letterPart(fieldsOnly)),
-    )
-    if (!valid) return err('bad-signature')
+    // A number JSON reads as Infinity has no canonical form: the letter is malformed, never a
+    // throw, which would stop every look at that Lighthouse while the blob is kept.
+    let signed: Uint8Array
+    try {
+      signed = canonicalBytes(letterPart(fieldsOnly))
+    } catch {
+      return err('malformed')
+    }
+    if (!(await crypto.verify(letter.from, signature.value, signed))) return err('bad-signature')
     // Committed as one kind, signed as another: not something an honest sender makes.
     if (kind !== undefined && kind !== fieldsOnly.kind) return err('malformed')
     return ok({ letter: fieldsOnly, drop: plain.subarray(32) })

@@ -184,6 +184,26 @@ describe('mail', () => {
     expect(opens).toBe(2)
   })
 
+  it('refuses a letter with a number past what a double holds, never throwing', async () => {
+    // Written into the sealed letter after signing, as only a hostile sender would.
+    const overflowing = {
+      ...seal,
+      seal: (key: Uint8Array, data: Uint8Array) => {
+        const text = utf8Decode(data)
+        return seal.seal(key, text.ok ? utf8Encode(text.value.replace('"huge"', '1e999')) : data)
+      },
+    }
+    const sealed = await sealMail(
+      overflowing,
+      rook,
+      { ...letter, body: { n: 'huge' } },
+      await keysOf(),
+    )
+    if (!sealed.ok) throw new Error(sealed.error)
+    const opened = await openMail(fakeCrypto, seal, mikaLaptop.sealer, sealed.value.blob, expected)
+    expect(opened).toEqual({ ok: false, error: 'malformed' })
+  })
+
   it('refuses a commitment to no kind at all', async () => {
     const odd = {
       ...seal,
