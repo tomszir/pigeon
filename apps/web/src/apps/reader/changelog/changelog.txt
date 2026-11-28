@@ -4,6 +4,13 @@
      `---'       version, newest first
 ==============================================
 
+0.8.8, 28 November 2026
+----------------------------------------------
+  * Pigeon no longer fails to start with
+    "already joined room" after 0.8.7. That
+    happened when a friend you'd removed on
+    one device came back from another.
+
 0.8.7, 28 November 2026
 ----------------------------------------------
   * Friends made on a device linked before
