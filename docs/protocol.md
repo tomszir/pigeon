@@ -798,17 +798,17 @@ A group's member list ([ADR-0067](decisions/0067-shared-spaces-for-groups-and-pa
 
 - A `mail:space` letter is `{ space, summary, chain, tombs, logs, books, secret?, pad }`, sealed only as `v: 2` (see Sealing), so its `commit` names the kind. A device whose key has no `hpke` isn't sealed to.
 
-| Field     | Holds                                                                                                                       |
-| --------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `summary` | `{ head, tombs, members, gen }`: what the sender holds (below)                                                              |
-| `chain`   | entries of the chain the sender passes on, in order: the counting chain, or while waiting the best head it holds            |
-| `tombs`   | tombs                                                                                                                       |
-| `logs`    | device logs, the owner's first                                                                                              |
-| `books`   | per live member, `{ keys, lighthouses? }`: each device's bound sealing key (one per device, at most 16) and their statement |
-| `secret`  | `{ gen, secret }`, the newest secret held, base32                                                                           |
-| `pad`     | spaces bringing its JSON to 4, 16 or 40 KB                                                                                  |
+| Field     | Holds                                                                                                                                             |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `summary` | `{ head, tombs, members, gen }`: what the sender holds (below)                                                                                    |
+| `chain`   | entries of the chain the sender passes on, in order: the counting chain, or while waiting the best head it holds                                  |
+| `tombs`   | tombs                                                                                                                                             |
+| `logs`    | device logs, the owner's first                                                                                                                    |
+| `books`   | per live member, `{ keys, lighthouses? }`: each device's bound sealing key with its `hpke` claim (one per device, at most 16) and their statement |
+| `secret`  | `{ gen, secret }`, the newest secret held, base32                                                                                                 |
+| `pad`     | spaces bringing its JSON to 4, 16 or 40 KB                                                                                                        |
 
-- A body with any other field, or a field in any other shape, is refused whole. Each item in it is checked on its own.
+- A body with any other field, or a field in any other shape, is refused whole. Each item in it is checked on its own. Device logs and keys are rebuilt from their own fields, so a relay's extra fields are never kept or passed on.
 - The summary:
   - `head`: `{ epoch, seq, sig }` of the last entry of the chain the sender passes on, or `null`.
   - `tombs`: per signing identity (`by`), base32 SHA-256 of the canonical JSON array of its tombs' signatures, sorted.
@@ -828,20 +828,20 @@ The same pure function decides it in the Messenger and in the model-based test (
   - the secret, when its `gen` is older
 - A device not heard from yet gets what is new since the last letter (`spaceNews`), and this device's own member's log and book. A member just added gets a welcome: everything.
 - A letter is due when one of the member's devices lacks something not carried to it since its summary changed, or this device's summary is news to it: not what it was told, and either not what that device holds or with a newer `gen` than it was told. The second makes each device tell the others once it takes a new secret, which sealing `gen`s wait on.
-- What doesn't fit goes in the next letter. A letter is filled logs first, then the chain in order (stopping at the first entry that doesn't fit), tombs, the secret, books. The secret goes only beside every tomb the member lacks.
-- A waiting group sends nothing. A closed one still sends its chain and tombs, with no secret.
+- What doesn't fit goes in the next letter. A letter is filled logs first, then tombs, then the chain in order, the secret, books. Entries go only once every tomb the member lacks has, so an add or pin never travels ahead of a removal. The secret goes only beside every log, tomb and entry the member lacks.
+- A waiting group still sends what its best head says: the chain, tombs, logs and books to its members, and the secret to the owner's devices only, so the new writer gets the group to pin and removals wait on nobody. Nothing else is sealed while it waits. A closed group sends its chain and tombs, with no secret.
 - A device whose member isn't live sends only that member's tombs, to the live members and its own other devices, so a leave reaches everyone.
 - Coalesced 5 seconds after the last change, at most 50 a UTC day per device per space.
 
 #### Opening
 
-- With nothing held, the first letter whose chain holds an `open` making its space id starts the group. It's kept only if the result shows this identity live: a welcome.
-- Device logs from every fetched letter first: for the owner and anyone an entry or tomb names, at most 64. A new one is taken only whole and signed. Then:
+- With nothing held, the first letter whose chain holds an `open` making its space id starts the group. It's kept only if the result shows this identity live: a welcome. Until then the letters are left (at most 16), so a welcome in several letters is opened together once all have come.
+- Device logs from every fetched letter first: the owner's, then those of members an `add` names once the letters' entries are checked against it, at most 64. A tomb names no log. A new one is taken only whole and signed. Then:
   - A letter whose sender's log here is older than its `head` is left, to be opened again once the newer log arrives.
   - A letter counts only from a device active on its sender's newest log.
   - Who is live is read from every counting letter's chain and tombs together, since each counts by its own signature. A letter from a member who isn't live gives only that member's own tombs.
-- Then chains, then tombs, then secrets (a `gen` taken when its decoded `check` matches), then books (a key signed by its device, active on its member's newest log; a statement that counts).
-- Logs are kept only for identities the group names. A book keeps keys only for active devices.
+- Then chains, then tombs, then secrets, then books. A secret is taken when its decoded `check` matches, in place of one kept for that `gen` that no longer does. A book takes a key signed by its device, with `hpke`, active on its member's newest log, and a statement that counts.
+- Logs are kept only for identities the group names. A book keeps keys and a statement only from active devices. Only secrets that hold by the chain read are kept. While the group waits, the chain read is its best head.
 
 #### A member's sealing gen
 
@@ -851,15 +851,15 @@ The same pure function decides it in the Messenger and in the model-based test (
 ### Lighthouse statements
 
 - `{ v: "pigeon/lighthouses/v1", identity, device, list, changedAt, sig }`, signed by `device` over everything but `sig`. `list` holds up to 4 Lighthouse addresses `{ id, name, url, pass? }`, nothing else.
-- It counts when `device` is or was on `identity`'s log, under Removed devices: one stamped at or after its device's removal counts for nothing. One whose `changedAt` is more than a day ahead of this device's clock is refused.
-- The newest `changedAt` wins, then the lower signature. A kept statement whose device's removal arrives later is dropped.
+- It counts while `device` is active on `identity`'s newest log. One from a removed device counts for nothing, however it's dated, so a stolen device can't keep a member's mail at its Lighthouse. The member's other devices sign a new one. One whose `changedAt` is more than a day ahead of this device's clock is refused.
+- The newest `changedAt` wins, then the lower signature. A kept statement whose device is removed later is dropped.
 - It names an identity, not a space: one statement serves every group its member is in.
 
 ### Space cards
 
-- A group reaches your other devices in `mail:sync` as `{ space, gen, secret, chain, tombs, logs, books }`: the newest secret, the chain this device passes on, every tomb, the owner's device log, then members' logs and books as fit (30 KB in all).
-- Sent only while your identity is live in the group. One whose secret, chain, tombs and owner's log don't fit isn't sent.
-- Taken from your own device as `mail:space` is (same checks, same order). With nothing held, only when it shows your identity live. Every card carries the tombs, so none brings back a group you left.
+- A group reaches your other devices in `mail:sync` as cards `{ space, gen, secret, chain, tombs, logs, books }`, at most 30 KB each. One too big goes as pages in that shape: the first holds the newest secret and the owner's device log, then the chain in order, the tombs that decide something (per incarnation, each with the lowest `upto` for a device, or the lowest signature), then members' logs and books.
+- Sent only while your identity is live in the group, as its best head says while it waits.
+- Taken from your own device as `mail:space` is (same checks, same order). With nothing held, kept only once the cards together show your identity live, and left until then. Every card carries the deciding tombs, so none brings back a group you left.
 
 ## Logs
 

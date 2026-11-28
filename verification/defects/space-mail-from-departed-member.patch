@@ -3,11 +3,11 @@ test: packages/core src/spaces/space-mail.test.ts
 expect: takes only their own tombs from a departed member
 
 diff --git a/packages/core/src/spaces/space-mail.ts b/packages/core/src/spaces/space-mail.ts
-index 4d5a41a..d868b5c 100644
+index 1fc4435..442e56b 100644
 --- a/packages/core/src/spaces/space-mail.ts
 +++ b/packages/core/src/spaces/space-mail.ts
-@@ -867,7 +867,7 @@ export async function absorbSpaceParts(
-   const scratchView = await spaceView(crypto, scratch, logs)
+@@ -951,7 +951,7 @@ export async function absorbSpaceParts(
+   const scratchView = await heldView(crypto, scratch, logs)
    const taken = counted.filter((index) => {
      const sender = parts[index]?.sender
 -    return sender === undefined || scratchView.members.has(sender)
