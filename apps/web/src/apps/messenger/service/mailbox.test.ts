@@ -13,6 +13,7 @@ import { createLighthouse, createMemoryStore as createMailStore } from '@pigeon/
 import { describe, expect, it, vi } from 'vitest'
 import { createMemoryStore } from '../../../platform/storage/memory-storage.ts'
 import type { Store } from '../../../platform/storage/storage.ts'
+import { MAX_LOOK_ITEMS, MAX_LOOK_PAGES } from './look.ts'
 import {
   createMailbox,
   RESEND_AFTER_MS,
@@ -30,6 +31,8 @@ function setup(
     understate?: boolean
     /** What the first `get` of a blob gets instead of the blob: the blob gone, or no answer. */
     firstGet?: 'gone' | 'unreachable'
+    /** A hostile Lighthouse: every list is a full page of new blobs under the asked tag, with more. */
+    endless?: { lists: number; gets: number }
   } = {},
 ) {
   let now = NOON
@@ -66,6 +69,29 @@ function setup(
         },
       }
       return wrapped
+    }
+    if (options.endless !== undefined) {
+      const { endless } = options
+      let next = 0
+      return {
+        ...real,
+        request: async (request) => {
+          if (request.type === 'list') {
+            endless.lists += 1
+            const items = Array.from({ length: 256 }, () => ({
+              id: `junk-${++next}`,
+              tag: request.tags[0] ?? '',
+              size: 1,
+            }))
+            return { ok: true, value: { type: 'listed', items, cursor: next, more: true } }
+          }
+          if (request.type === 'get') {
+            endless.gets += 1
+            return { ok: true, value: { type: 'error', error: 'unknown' } }
+          }
+          return real.request(request)
+        },
+      }
     }
     if (options.understate !== true) return real
     // A Lighthouse that lists every blob as one byte, whatever it then hands over.
@@ -673,6 +699,31 @@ describe('the mailbox', () => {
         async () => true,
       ),
     ).toEqual([])
+  })
+
+  describe('a Lighthouse that lists without end', () => {
+    it('is read to a cap, and the next fetch goes on from there with the days kept', async () => {
+      const endless = { lists: 0, gets: 0 }
+      const { address, device } = setup({ endless })
+      const store = createMemoryStore()
+      const before = { [address.id]: { cursor: 0, at: NOON - 5 * DAY } }
+      await store.set('mail-fetched', before)
+      const mika = device('mika-phone', 'mika', { store })
+      const from: Source = { sender: fakeSigner('rook').id, secret, kinds: ['farewell'] }
+      await mika.mailbox.fetch([address], [from], async () => true)
+      // Bounded, where it would otherwise have run for as long as the Lighthouse answered: the
+      // cap is checked after a page, so it's at most a page over.
+      expect(endless.gets).toBeGreaterThanOrEqual(MAX_LOOK_ITEMS)
+      expect(endless.gets).toBeLessThan(MAX_LOOK_ITEMS + 256)
+      expect(endless.lists).toBeLessThanOrEqual(MAX_LOOK_PAGES)
+      // Not finished: the days stay, so the next fetch reads them all, but the cursor moved on.
+      const saved = (await store.get('mail-fetched')) as typeof before
+      expect(saved[address.id]?.at).toBe(NOON - 5 * DAY)
+      expect(saved[address.id]?.cursor).toBeGreaterThan(0)
+      const gets = endless.gets
+      await mika.mailbox.fetch([address], [from], async () => true)
+      expect(endless.gets - gets).toBeLessThan(MAX_LOOK_ITEMS + 256)
+    })
   })
 
   describe('a blob that is gone or can’t be got mid-fetch', () => {

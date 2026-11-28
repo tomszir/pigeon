@@ -12,6 +12,8 @@ export interface FetchLimits {
   readonly tagsPerList: number
   /** Blobs in one listed page (256). */
   readonly pageSize: number
+  /** Pages one look asks for before it stops, checked after each round: no cap if undefined. */
+  readonly maxPages?: number
 }
 
 export interface FetchRules {
@@ -32,6 +34,14 @@ export interface FetchRules {
   readonly stopsAtFailedGet: boolean
   /** A look that didn't finish keeps the last look's days, so the next reads them again. */
   readonly keepsDaysWhenUnfinished: boolean
+  /**
+   * A look that stops at its cap saves the cursor as far as every chunk had read, keeping its
+   * days. Saving nothing makes it read the same blobs first at every check, and a blob this
+   * device took can stay listed for other devices.
+   */
+  readonly savesAtCap: boolean
+  /** Before it saves, a capped look asks each finished chunk once more, as a finished look does. */
+  readonly settlesAtCap: boolean
 }
 
 export const FETCH_RULES: FetchRules = {
@@ -39,6 +49,8 @@ export const FETCH_RULES: FetchRules = {
   provesFinished: true,
   stopsAtFailedGet: true,
   keepsDaysWhenUnfinished: true,
+  savesAtCap: true,
+  settlesAtCap: true,
 }
 
 export interface Item {
@@ -137,9 +149,12 @@ export function look(
   const have = new Set(taken)
   let seen = cursor
   let failed = false
+  let pages = 0
+  let capped = false
   /** One page of `chunk`; false when the Lighthouse didn't answer a list or a get. */
   const page = (chunk: Chunk): boolean => {
     const before = seen
+    pages += 1
     const listed = lighthouse.list(chunk.tags, chunk.at)
     if (listed === undefined) return false
     for (const item of listed.items) {
@@ -161,23 +176,40 @@ export function look(
     }
     return true
   }
+  const over = () => limits.maxPages !== undefined && pages >= limits.maxPages
   // A round at a time: a page from every chunk not finished.
-  while (!failed && chunks.some((chunk) => !chunk.done))
+  while (!failed && !capped && chunks.some((chunk) => !chunk.done)) {
     for (const chunk of chunks) if (!chunk.done && !failed && !page(chunk)) failed = true
+    if (!failed && over() && chunks.some((chunk) => !chunk.done)) capped = true
+  }
   // A chunk that finished before the others got as far is asked once more, so it can count that
   // far too.
-  if (!failed && rules.provesFinished)
+  if (!failed && !capped && rules.provesFinished)
     for (const chunk of chunks)
-      if (chunk.proven < seen && !failed) {
+      if (chunk.proven < seen && !failed && !capped) {
         chunk.done = false
-        while (!chunk.done && !failed) if (!page(chunk)) failed = true
+        while (!chunk.done && !failed && !capped) {
+          if (!page(chunk)) failed = true
+          else if (!chunk.done && over()) capped = true
+        }
       }
-  const reach = (chunk: Chunk) => (chunk.done ? chunk.proven : chunk.at)
+  if (capped && !failed && rules.settlesAtCap)
+    for (const chunk of chunks)
+      if (chunk.done && chunk.proven < seen && !failed) failed = !page(chunk)
+  const reach = (chunk: Chunk) => Math.max(chunk.at, chunk.proven)
+  if (capped && !failed)
+    return {
+      taken: [...have].sort(),
+      cursor: rules.savesAtCap ? Math.max(cursor, Math.min(...chunks.map(reach))) : cursor,
+      complete: false,
+      // The days stay: what's left is read at the next look.
+      movesDays: !rules.keepsDaysWhenUnfinished,
+    }
   let saved = cursor
   // A look that couldn't read a chunk to its end saves nothing, so it's read again next time.
   if (chunks.length > 0 && !failed)
     saved = rules.savesLeast
-      ? Math.max(cursor, Math.min(...chunks.map(reach)))
+      ? Math.max(cursor, Math.min(...chunks.map((chunk) => (chunk.done ? chunk.proven : chunk.at))))
       : Math.max(cursor, ...chunks.map((chunk) => chunk.at))
   return {
     taken: [...have].sort(),
@@ -276,6 +308,43 @@ export async function checkStore(
   return {
     id: 'F2 no lost mail',
     message: `never took ${missing.join(', ')} from ${JSON.stringify(store)}`,
+  }
+}
+
+/**
+ * F7: looks that stop at their page cap, one after another over a store that keeps the blobs
+ * this device drops for other devices, finish, and take every blob meant for this device, with
+ * every capped look's days kept. A look that saved nothing at its cap would read the same first
+ * blobs every time.
+ */
+export async function checkCapped(
+  store: readonly Item[],
+  tags: readonly string[],
+  limits: FetchLimits,
+  lookWith: LookWith = modelLook(),
+): Promise<FetchFinding | undefined> {
+  const lighthouse = honest(store, limits.pageSize)
+  let cursor = 0
+  let taken: readonly string[] = []
+  let finished = false
+  for (let round = 0; round < 12 && !finished; round++) {
+    const result = await lookWith(lighthouse, tags, cursor, taken, limits)
+    if (!result.complete && result.movesDays)
+      return {
+        id: 'F6 an unfinished look keeps its days',
+        message: `a look that stopped at its cap moved its days on, over ${JSON.stringify(store)}`,
+      }
+    finished = result.complete
+    cursor = result.cursor
+    taken = result.taken
+  }
+  const missing = store.filter((item) => item.mine && !taken.includes(item.id))
+  if (finished && missing.length === 0) return undefined
+  return {
+    id: 'F7 a capped look moves on',
+    message: finished
+      ? `never took ${missing.map((item) => item.id).join(', ')} from ${JSON.stringify(store)}, with looks capped at ${limits.maxPages} pages`
+      : `looks capped at ${limits.maxPages} pages never finished over ${JSON.stringify(store)}`,
   }
 }
 
@@ -399,6 +468,8 @@ export async function checkPutsDuring(
 /** The look model's limits, scaled down: lists of two tags, pages of one. */
 export const FETCH_LIMITS: FetchLimits = { tagsPerList: 2, pageSize: 1 }
 const TAGS = ['a', 'b', 'c']
+/** The same, with looks that stop after two pages. */
+export const CAPPED_LIMITS: FetchLimits = { ...FETCH_LIMITS, maxPages: 2 }
 const FAILURES: readonly (Failure | undefined)[] = [
   undefined,
   { kind: 'list', at: 0 },
@@ -418,6 +489,11 @@ export async function checkLooks(
   for (const store of stores(4, TAGS, 1)) {
     cases += 1
     const finding = await checkStore(store, TAGS, FETCH_LIMITS, lookWith)
+    if (finding !== undefined) return { found: finding, cases }
+  }
+  for (const store of stores(4, TAGS, 1)) {
+    cases += 1
+    const finding = await checkCapped(store, TAGS, CAPPED_LIMITS, lookWith)
     if (finding !== undefined) return { found: finding, cases }
   }
   for (const store of stores(2, TAGS, 1))
