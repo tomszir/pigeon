@@ -40,6 +40,11 @@ export type MailKind =
   | 'rekey'
   /** Your shared log, between your own devices: sealed to your other active devices. */
   | 'sync'
+  /**
+   * A put's bell (ADR-0068), relayed by a Lighthouse as a push for a device's service worker,
+   * never stored. Always HPKE: see bell.ts.
+   */
+  | 'bell'
 const KINDS: ReadonlySet<string> = new Set<MailKind>([
   'farewell',
   'self',
@@ -51,6 +56,7 @@ const KINDS: ReadonlySet<string> = new Set<MailKind>([
   'link',
   'rekey',
   'sync',
+  'bell',
 ])
 
 /** A device's sealing key, bound to it by its own signature. */
@@ -409,30 +415,28 @@ async function committedKind(
 }
 
 /**
- * Opens a blob with this device's sealing key: tries each wrap, checks the content key against
- * the blob's commitment, opens the letter, checks the signature of the device it names, and that
- * it's for `expected.to`, of an expected kind and dated as expected. A `v: 2` blob's commitment
- * names its kind, and the letter in it must be of that kind. Each wrap costs one ECDH (and, for
- * `v: 2`, HPKE's key schedule) whatever the kinds expected.
- * Whether that device may write for `letter.sender` (it's on the sender's newest log), and
- * whether (sender, id) was seen before, are the caller's to check.
+ * Opens a blob's letter with this device's sealing key: tries each wrap, checks the content key
+ * against the blob's commitment, opens the letter and checks the signature of the device it
+ * names. A `v: 2` blob's commitment names its kind, which must be one of `kinds` before the
+ * content is opened, and the letter in it must be of that kind; one naming another kind is
+ * `unexpected`. Blobs of a version not in `versions` are `malformed`, opened by nothing.
  */
-export async function openMail(
+export async function openSealed(
   crypto: Crypto,
   seal: SealCrypto,
   sealer: Sealer,
-  blob: string,
-  expected: MailExpected,
-): Promise<Result<OpenedMail, OpenError>> {
-  const bytes = base64Decode(blob)
-  if (!bytes.ok) return err('malformed')
-  const outer = parse(bytes.value) as Record<string, unknown> | undefined
+  bytes: Uint8Array,
+  kinds: readonly MailKind[],
+  versions: readonly (1 | 2)[],
+): Promise<Result<{ readonly letter: Letter; readonly drop: Uint8Array }, OpenError>> {
+  const outer = parse(bytes) as Record<string, unknown> | undefined
   const version = outer?.['v']
   const wraps = outer?.['wraps']
   const content = outer?.['content']
   const commit = outer?.['commit']
   if (
     (version !== 1 && version !== 2) ||
+    !versions.includes(version) ||
     !Array.isArray(wraps) ||
     typeof content !== 'string' ||
     typeof commit !== 'string'
@@ -462,7 +466,7 @@ export async function openMail(
       const committed = await seal.hkdf(contentKey, COMMIT_INFO, 32)
       if (!bytesEqual(committed, commitment.value)) return err('malformed')
     } else {
-      kind = await committedKind(seal, contentKey, commitment.value, expected.kinds)
+      kind = await committedKind(seal, contentKey, commitment.value, kinds)
       if (kind === undefined) {
         const other = await committedKind(seal, contentKey, commitment.value, [...KINDS])
         return err(other === undefined ? 'malformed' : 'unexpected')
@@ -475,21 +479,46 @@ export async function openMail(
     const { sig, ...fieldsOnly } = letter
     const signature = base32DecodeExact(sig)
     if (!signature.ok) return err('malformed')
-    const valid = await crypto.verify(
-      letter.from,
-      signature.value,
-      canonicalBytes(letterPart(fieldsOnly)),
-    )
-    if (!valid) return err('bad-signature')
+    // A number JSON reads as Infinity has no canonical form: the letter is malformed, never a
+    // throw, which would stop every look at that Lighthouse while the blob is kept.
+    let signed: Uint8Array
+    try {
+      signed = canonicalBytes(letterPart(fieldsOnly))
+    } catch {
+      return err('malformed')
+    }
+    if (!(await crypto.verify(letter.from, signature.value, signed))) return err('bad-signature')
     // Committed as one kind, signed as another: not something an honest sender makes.
     if (kind !== undefined && kind !== fieldsOnly.kind) return err('malformed')
-    if (
-      fieldsOnly.to !== expected.to ||
-      !expected.kinds.includes(fieldsOnly.kind) ||
-      !expected.dates.includes(fieldsOnly.date)
-    )
-      return err('unexpected')
-    return ok({ letter: fieldsOnly, drop: base32Encode(plain.subarray(32)) })
+    return ok({ letter: fieldsOnly, drop: plain.subarray(32) })
   }
   return err('not-for-this-device')
+}
+
+/**
+ * Opens a blob with this device's sealing key (openSealed), and checks that it's for
+ * `expected.to`, of an expected kind and dated as expected. Each wrap costs one ECDH (and, for
+ * `v: 2`, HPKE's key schedule) whatever the kinds expected.
+ * Whether that device may write for `letter.sender` (it's on the sender's newest log), and
+ * whether (sender, id) was seen before, are the caller's to check.
+ */
+export async function openMail(
+  crypto: Crypto,
+  seal: SealCrypto,
+  sealer: Sealer,
+  blob: string,
+  expected: MailExpected,
+): Promise<Result<OpenedMail, OpenError>> {
+  const bytes = base64Decode(blob)
+  if (!bytes.ok) return err('malformed')
+  const opened = await openSealed(crypto, seal, sealer, bytes.value, expected.kinds, [1, 2])
+  if (!opened.ok) return opened
+  const { letter, drop } = opened.value
+  if (
+    letter.to !== expected.to ||
+    !expected.kinds.includes(letter.kind) ||
+    !expected.dates.includes(letter.date)
+  )
+    return err('unexpected')
+  return ok({ letter, drop: base32Encode(drop) })
 }

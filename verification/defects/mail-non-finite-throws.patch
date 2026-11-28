@@ -1,0 +1,22 @@
+defect: opening a letter with a number JSON reads as Infinity throws, so one blob stops every look at its Lighthouse
+test: packages/core src/mail/mail.test.ts
+expect: refuses a letter with a number past what a double holds
+
+diff --git i/packages/core/src/mail/mail.ts w/packages/core/src/mail/mail.ts
+index f3d0055..ba58d8c 100644
+--- i/packages/core/src/mail/mail.ts
++++ w/packages/core/src/mail/mail.ts
+@@ -481,12 +481,7 @@ export async function openSealed(
+     if (!signature.ok) return err('malformed')
+     // A number JSON reads as Infinity has no canonical form: the letter is malformed, never a
+     // throw, which would stop every look at that Lighthouse while the blob is kept.
+-    let signed: Uint8Array
+-    try {
+-      signed = canonicalBytes(letterPart(fieldsOnly))
+-    } catch {
+-      return err('malformed')
+-    }
++    const signed = canonicalBytes(letterPart(fieldsOnly))
+     if (!(await crypto.verify(letter.from, signature.value, signed))) return err('bad-signature')
+     // Committed as one kind, signed as another: not something an honest sender makes.
+     if (kind !== undefined && kind !== fieldsOnly.kind) return err('malformed')

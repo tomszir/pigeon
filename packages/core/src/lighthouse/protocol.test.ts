@@ -177,6 +177,9 @@ describe('push', () => {
     expect(takes({ ...put, bell: base64Encode(new Uint8Array(MAX_BELL_BYTES)) })).toBe(true)
     expect(takes({ ...put, bell: base64Encode(new Uint8Array(MAX_BELL_BYTES + 1)) })).toBe(false)
     expect(takes({ ...put, bell: '' })).toBe(false)
+    // A field a put doesn't know is passed over, as Lighthouses from before push pass over
+    // `bell`: a put with one still stores its blob there.
+    expect(takes({ ...put, later: 'something' })).toBe(true)
   })
 
   it('refuses a push-add off its shape', () => {

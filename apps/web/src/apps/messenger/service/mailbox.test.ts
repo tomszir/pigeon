@@ -1,12 +1,16 @@
 // The mailbox against a real Lighthouse, in memory, reached over a socket that carries frames
 // straight to it.
 import {
+  type BellContext,
   base32Encode,
+  base64Decode,
   bindSealingKey,
+  checkBell,
   createLighthouseClient,
   type Letter,
   type LighthouseAddress,
   type LighthouseClient,
+  type LighthouseRequest,
 } from '@pigeon/core'
 import { fakeCrypto, fakeSealCrypto, fakeSigner } from '@pigeon/core/testing'
 import { createLighthouse, createMemoryStore as createMailStore } from '@pigeon/lighthouse'
@@ -33,6 +37,10 @@ function setup(
     firstGet?: 'gone' | 'unreachable'
     /** A hostile Lighthouse: every list is a full page of new blobs under the asked tag, with more. */
     endless?: { lists: number; gets: number }
+    /** Every put asked, as it was asked. */
+    puts?: Extract<LighthouseRequest, { type: 'put' }>[]
+    /** A Lighthouse that calls any put with a `bell` malformed. */
+    refuseBells?: boolean
   } = {},
 ) {
   let now = NOON
@@ -54,6 +62,19 @@ function setup(
   let n = 0
   const client = (): LighthouseClient => {
     const real = connect()
+    if (options.puts !== undefined || options.refuseBells === true) {
+      const { puts } = options
+      return {
+        ...real,
+        request: async (request) => {
+          if (request.type !== 'put') return real.request(request)
+          puts?.push(request)
+          if (options.refuseBells === true && request.bell !== undefined)
+            return { ok: true, value: { type: 'error', error: 'malformed' } }
+          return real.request(request)
+        },
+      }
+    }
     if (firstGet !== undefined) {
       const wrapped: LighthouseClient = {
         ...real,
@@ -178,7 +199,7 @@ function setup(
     keys: [await bindSealingKey(d.signer, d.sealer)],
     lighthouses: lh,
   })
-  return { address, device, recipient, tick: (ms: number) => (now += ms) }
+  return { address, device, recipient, seal, tick: (ms: number) => (now += ms) }
 }
 
 const secret = base32Encode(new Uint8Array(32).fill(7))
@@ -782,5 +803,176 @@ describe('the mailbox', () => {
       await mika.mailbox.fetch([address], [from], take)
       expect(reasons).toEqual(['first', 'second'])
     })
+  })
+})
+
+describe('bells (ADR-0068)', () => {
+  const SPACE = 'pair:rook-and-mika'
+  const letterBody = { log: SPACE, entries: [] }
+
+  /** What Mika's worker makes of a put's bell. */
+  async function rang(
+    seal: ReturnType<typeof setup>['seal'],
+    mika: { sealer: Parameters<typeof checkBell>[2] },
+    put: Extract<LighthouseRequest, { type: 'put' }> | undefined,
+    rookDevice: string,
+    over: Partial<BellContext> = {},
+  ) {
+    if (put?.bell === undefined) throw new Error('no bell')
+    const bytes = base64Decode(put.bell)
+    if (!bytes.ok) throw new Error('bad bell')
+    return checkBell(fakeCrypto, seal, mika.sealer, bytes.value, {
+      to: fakeSigner('mika').id,
+      now: NOON,
+      spaces: new Map([[SPACE, { name: 'Rook', devices: [rookDevice] }]]),
+      names: true,
+      shown: () => false,
+      ...over,
+    })
+  }
+
+  it('rings a letter to a friend, the same bell at every Lighthouse, that names the chat', async () => {
+    const puts: Extract<LighthouseRequest, { type: 'put' }>[] = []
+    const { address, device, recipient, seal } = setup({ puts })
+    const rook = device('rook-laptop', 'rook')
+    const mika = device('mika-phone', 'mika')
+    const second = { ...address, id: fakeSigner('second').id, url: 'wss://m.example/' }
+    const toMika = await recipient(mika, 'mika', [address, second])
+    await rook.mailbox.send('letter', toMika, letterBody)
+    expect(puts).toHaveLength(2)
+    expect(puts[0]?.bell).toBeDefined()
+    expect(puts[1]?.bell).toBe(puts[0]?.bell)
+    expect(await rang(seal, mika, puts[0], rook.signer.id)).toMatchObject({
+      show: 'name',
+      name: 'Rook',
+      tag: SPACE,
+      repeat: false,
+    })
+  })
+
+  it('rings the same letter again when it’s put again, as a repeat', async () => {
+    const puts: Extract<LighthouseRequest, { type: 'put' }>[] = []
+    const { device, recipient, seal, tick } = setup({ puts })
+    const rook = device('rook-laptop', 'rook')
+    const mika = device('mika-phone', 'mika')
+    await rook.mailbox.send('letter', await recipient(mika, 'mika'), letterBody)
+    tick(RESEND_AFTER_MS + 1)
+    await rook.mailbox.resend()
+    expect(puts).toHaveLength(2)
+    expect(puts[1]?.bell).not.toBe(puts[0]?.bell)
+    const first = await rang(seal, mika, puts[0], rook.signer.id)
+    if (first.show !== 'name') throw new Error('not named')
+    const again = await rang(seal, mika, puts[1], rook.signer.id, {
+      now: NOON + RESEND_AFTER_MS,
+      shown: (key) => key === first.key,
+    })
+    expect(again).toMatchObject({ show: 'name', key: first.key, repeat: true })
+  })
+
+  it('rings no put again that leaves out a device which already has the letter', async () => {
+    const puts: Extract<LighthouseRequest, { type: 'put' }>[] = []
+    const { address, device, recipient, tick } = setup({ puts })
+    const rook = device('rook-laptop', 'rook')
+    const phone = device('mika-phone', 'mika')
+    const laptop = device('mika-laptop', 'mika')
+    const toMika = await recipient(phone, 'mika')
+    const both = { ...toMika, keys: [...toMika.keys, ...(await recipient(laptop, 'mika')).keys] }
+    await rook.mailbox.send('letter', both, letterBody)
+    // The phone takes it and receipts it; the laptop stays closed.
+    const toRook = await recipient(rook, 'rook')
+    await phone.mailbox.fetch(
+      [address],
+      [{ sender: toRook.identity, secret, kinds: ['letter'], replyTo: toRook }],
+      async () => true,
+    )
+    await rook.mailbox.fetch(
+      [address],
+      [{ sender: toMika.identity, secret, kinds: ['receipt'] }],
+      async () => true,
+    )
+    tick(RESEND_AFTER_MS + 1)
+    await rook.mailbox.resend()
+    // The first put rings; the put again, sealed to the laptop alone, doesn't.
+    const again = puts.at(-1)
+    expect(puts[0]?.bell).toBeDefined()
+    expect(again?.blob).not.toBe(puts[0]?.blob)
+    expect(again?.drops).toHaveLength(1)
+    expect(again?.bell).toBeUndefined()
+  })
+
+  it('rings a request through an invite link, as plain text', async () => {
+    const puts: Extract<LighthouseRequest, { type: 'put' }>[] = []
+    const { device, recipient, seal } = setup({ puts })
+    const rook = device('rook-laptop', 'rook')
+    const mika = device('mika-phone', 'mika')
+    const toLink: Recipient = { ...(await recipient(mika, 'mika')), tags: 'invite-ask' }
+    await rook.mailbox.send('invite', toLink, { hello: 'there' }, { once: true })
+    expect(await rang(seal, mika, puts[0], rook.signer.id)).toMatchObject({
+      show: 'plain',
+      why: 'invite',
+      tag: fakeSigner('rook').id,
+    })
+  })
+
+  it('rings nothing else: no receipt, self, sync, rekey, farewell, answer, or copy to yourself', async () => {
+    const puts: Extract<LighthouseRequest, { type: 'put' }>[] = []
+    const { device, recipient } = setup({ puts })
+    const rook = device('rook-laptop', 'rook')
+    const mika = device('mika-phone', 'mika')
+    const rookPhone = device('rook-phone', 'rook')
+    const toMika = await recipient(mika, 'mika')
+    for (const kind of ['self', 'sync', 'rekey', 'farewell'] as const)
+      await rook.mailbox.send(kind, toMika, letterBody, { once: true })
+    await rook.mailbox.send('receipt' as never, toMika, { for: 'abcdefgh' }, { once: true })
+    await rook.mailbox.send(
+      'invite-answer',
+      { ...toMika, tags: 'invite-answer' },
+      { reply: 'x' },
+      { once: true },
+    )
+    // A letter's copy for your own devices.
+    await rook.mailbox.send('letter', await recipient(rookPhone, 'rook'), letterBody, {
+      once: true,
+    })
+    expect(puts).toHaveLength(7)
+    expect(puts.filter((put) => put.bell !== undefined)).toEqual([])
+  })
+
+  it('puts the mail without its bell at a Lighthouse that won’t take one, and it’s delivered', async () => {
+    const puts: Extract<LighthouseRequest, { type: 'put' }>[] = []
+    const { address, device, recipient } = setup({ puts, refuseBells: true })
+    const rook = device('rook-laptop', 'rook')
+    const mika = device('mika-phone', 'mika')
+    expect(await rook.mailbox.send('letter', await recipient(mika, 'mika'), letterBody)).toBe(true)
+    expect(puts.map((put) => put.bell !== undefined)).toEqual([true, false])
+    expect(puts[1]?.blob).toBe(puts[0]?.blob)
+    const take = vi.fn(async () => true)
+    const toRook = await recipient(rook, 'rook')
+    await mika.mailbox.fetch(
+      [address],
+      [{ sender: toRook.identity, secret, kinds: ['letter'], replyTo: toRook }],
+      take,
+    )
+    expect(take).toHaveBeenCalledOnce()
+  })
+
+  it('delivers mail put with a bell at a Lighthouse from before push, which ignores it', async () => {
+    // The Lighthouse here has push off, as one from before #308 is: its put check reads only
+    // the fields it knows, so it stores the blob and never relays the bell.
+    const puts: Extract<LighthouseRequest, { type: 'put' }>[] = []
+    const { address, device, recipient } = setup({ puts })
+    const rook = device('rook-laptop', 'rook')
+    const mika = device('mika-phone', 'mika')
+    expect(await rook.mailbox.send('letter', await recipient(mika, 'mika'), letterBody)).toBe(true)
+    expect(puts).toHaveLength(1)
+    expect(puts[0]?.bell).toBeDefined()
+    const take = vi.fn(async () => true)
+    const toRook = await recipient(rook, 'rook')
+    await mika.mailbox.fetch(
+      [address],
+      [{ sender: toRook.identity, secret, kinds: ['letter'], replyTo: toRook }],
+      take,
+    )
+    expect(take).toHaveBeenCalledOnce()
   })
 })

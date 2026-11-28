@@ -161,6 +161,15 @@ export {
   sealReply,
 } from './lighthouse/protocol.ts'
 export type {
+  BellContext,
+  BellJunk,
+  BellPlain,
+  BellSpace,
+  BellVerdict,
+  Ring,
+} from './mail/bell.ts'
+export { BELL_DATED_MS, checkBell, MAX_BELL_DEVICES, sealBell } from './mail/bell.ts'
+export type {
   Letter,
   LogHead,
   MailExpected,
