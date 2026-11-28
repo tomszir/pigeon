@@ -4,6 +4,11 @@
      `---'       version, newest first
 ==============================================
 
+0.8.9, 28 November 2026
+----------------------------------------------
+  * Cap how much one mail fetch takes from a
+    Lighthouse (#170).
+
 0.8.8, 28 November 2026
 ----------------------------------------------
   * Pigeon no longer fails to start with
