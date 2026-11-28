@@ -326,16 +326,17 @@ Live, your devices catch each other up in the pair room. By mail:
 
 - A chat's state is `{ summary, read }`:
   - `summary`: per author, the highest sequence held with nothing missing below it, as `log-sync` says.
-  - `read`: the read mark `{ lamport, author, seq }`, the newest entry read on any of your devices, by the chat's order. Every entry of theirs sorting after it is unread. A device keeps the later of its own and any it's sent, so a message read on one device is read on all.
-  - A chat kept from before read marks counts as read up to its newest entry.
+  - `read`: the read mark `{ lamport, author, seq }`, their newest entry when the chat was last looked at on any of your devices, by the chat's order (never yours, which can sort after one of theirs written at the same moment). Every entry of theirs sorting after it is unread. A device keeps the later of its own and any it's sent, so a message read on one device is read on all.
+  - On the first start with read marks, a chat kept from before counts as read up to their newest entry. After that, a chat with no mark has nothing read.
 - A page is `{ inc, entries }`: at most 50 entries of that friendship's chat that a device lacks, out of the chat's most recent 200, oldest first.
-  - "Lacks" is above both what that device last said it holds and what earlier pages carried to it (kept per device and author across reloads).
+  - "Lacks" is above both what that device last said it holds and what earlier pages carried to it (kept per device and author across reloads). What was carried counts only from that device's first word on the chat: a page it dropped before it held the friendship goes again.
+  - Pages are cut by size too. A chat whose next page doesn't fit waits for the next letter, and the chats after it still go.
   - Pages go to a device that holds that friendship, or that hasn't said what it holds.
-  - The most active chats go first.
+  - The most active chats go first, by when their newest entry was written.
 - A page is taken only into the chat of the friendship it names, held on this device and not ended, with the checks `log-sync` uses. What it brings is no news: nothing pops up for it, but entries of theirs after the read mark count as unread.
 - When a letter goes:
   - What this device wrote: 5 seconds after, as a letter to a friend.
-  - Any other chat change, or a read mark: 60 seconds after the last.
+  - Any other chat change, or a read mark: 60 seconds after the first since the last letter.
   - Letters due only for chats: at most 100 a UTC day per device, so chatting never runs self mail past what a Lighthouse takes. Chat news rides along with any other letter regardless.
 - Older history still catches up live.
 

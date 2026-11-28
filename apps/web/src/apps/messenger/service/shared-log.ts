@@ -266,6 +266,7 @@ export async function loadSharedLog(deps: SharedLogDeps): Promise<SharedLogKeepe
                       {
                         summary: readChatState({ summary: kept['summary'] })?.summary ?? {},
                         carried: readChatState({ summary: kept['carried'] })?.summary ?? {},
+                        ...(kept['heard'] === true ? { heard: true } : {}),
                       },
                     ],
                   ]
@@ -301,6 +302,8 @@ export async function loadSharedLog(deps: SharedLogDeps): Promise<SharedLogKeepe
   /** Chat news waits to be said: from when it may go alone. */
   let chatOwed = false
   let chatReadyAt = 0
+  /** When the pending chat send fires, if one is pending. */
+  let chatTimerAt: number | undefined
   /**
    * A chat changed: said after `wait`, `CHAT_WAIT_MS` unless sooner was asked for (what you wrote
    * here goes after `SYNC_WAIT_MS`, as a letter to a friend does).
@@ -308,10 +311,15 @@ export async function loadSharedLog(deps: SharedLogDeps): Promise<SharedLogKeepe
   function chatsChanged(wait = CHAT_WAIT_MS) {
     if (deps.chats === undefined) return
     const at = clock.now() + wait
-    if (chatOwed && chatReadyAt <= at) return
     chatOwed = true
+    // A send already due by then covers this change: it reads every chat as it is when it goes.
+    if (chatTimerAt !== undefined && chatTimerAt <= at) return
     chatReadyAt = at
-    void clock.sleep(wait).then(() => flush())
+    chatTimerAt = at
+    void clock.sleep(wait).then(() => {
+      if (chatTimerAt === at) chatTimerAt = undefined
+      return flush()
+    })
   }
 
   const active = () => deps.devices.status() === 'active'
@@ -511,8 +519,16 @@ export async function loadSharedLog(deps: SharedLogDeps): Promise<SharedLogKeepe
     }
     const peer = chatPeer(device)
     const next = new Map(peer.chats)
-    for (const [inc, state] of states)
-      next.set(inc, { summary: state.summary, carried: next.get(inc)?.carried ?? {} })
+    for (const [inc, state] of states) {
+      // Its first word on a chat since pages began going to it: a page it dropped before it held
+      // the friendship is sent again, from what it says now.
+      const before = next.get(inc)
+      next.set(inc, {
+        summary: state.summary,
+        carried: before?.heard === true ? before.carried : {},
+        heard: true,
+      })
+    }
     chatPeers.set(device, { ...peer, chats: next })
     await keepChats()
     const pages = raw.flatMap((value) => {

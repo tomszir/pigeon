@@ -51,6 +51,11 @@ export interface ChatPeer {
   readonly summary: LogSummary
   /** The highest entry per author already carried to it in pages. */
   readonly carried: LogSummary
+  /**
+   * It has said what it holds of this chat since pages began going to it. Until then a page may
+   * have been dropped there (it didn't hold the friendship yet), so its first word starts over.
+   */
+  readonly heard?: boolean | undefined
 }
 
 export const readChatState = (value: unknown): ChatState | undefined => {
@@ -63,7 +68,8 @@ export const readChatState = (value: unknown): ChatState | undefined => {
   }
 }
 
-const newestAt = (chat: HeldChat) => chat.log.entries.at(-1)?.lamport ?? 0
+/** When the newest entry was written, by its author's clock: Lamport times don't compare across chats. */
+const newestAt = (chat: HeldChat) => chat.log.entries.at(-1)?.at ?? 0
 
 /** The most active chats first: the order states and pages go in. */
 export const byActivity = (chats: readonly HeldChat[]): readonly HeldChat[] =>
@@ -139,18 +145,31 @@ export function planPages(
     }
     if (wanted.size === 0) continue
     const ordered = chat.log.entries.filter((entry) => wanted.has(`${entry.author}/${entry.seq}`))
-    for (let i = 0; i < ordered.length; i += MAX_PAGE_ENTRIES) {
+    // Pages cut by size as well as count, oldest first: a chat whose next page doesn't fit what's
+    // left waits for the next letter, and the chats after it still go.
+    let entries: LogEntry[] = []
+    let pageBytes = canonicalBytes({ inc: chat.inc, entries: [] } as unknown as Json).length + 1
+    const close = () => {
+      pages.push({ inc: chat.inc, entries })
+      size += pageBytes
+      entries = []
+      pageBytes = canonicalBytes({ inc: chat.inc, entries: [] } as unknown as Json).length + 1
+    }
+    for (const entry of ordered) {
       if (pages.length >= maxPages) return { pages, more: true }
-      const entries = ordered.slice(i, i + MAX_PAGE_ENTRIES).map((entry) => ({ ...entry }))
-      const pageBytes = canonicalBytes({ inc: chat.inc, entries } as unknown as Json).length + 1
-      if (size + pageBytes > bytes) {
+      const entryBytes = canonicalBytes({ ...entry } as unknown as Json).length + 1
+      if (size + pageBytes + entryBytes > bytes) {
         more = true
         break
       }
-      pages.push({ inc: chat.inc, entries })
-      size += pageBytes
+      entries.push({ ...entry })
+      pageBytes += entryBytes
+      if (entries.length === MAX_PAGE_ENTRIES) close()
     }
-    if (more) break
+    if (entries.length > 0) {
+      if (pages.length >= maxPages) return { pages, more: true }
+      close()
+    }
   }
   return { pages, more }
 }
@@ -160,7 +179,7 @@ export function carriedWith(peer: ChatPeer | undefined, page: Page): ChatPeer {
   const carried: Record<PeerId, number> = { ...(peer?.carried ?? {}) }
   for (const entry of page.entries)
     carried[entry.author] = Math.max(carried[entry.author] ?? 0, entry.seq)
-  return { summary: peer?.summary ?? {}, carried }
+  return { ...peer, summary: peer?.summary ?? {}, carried }
 }
 
 /** A page from another of your devices, read: its friendship and the entries that look like ones. */

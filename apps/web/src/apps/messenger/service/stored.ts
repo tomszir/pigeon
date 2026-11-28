@@ -187,6 +187,8 @@ export const KEYS = {
    * in pages, and what it was last told.
    */
   sharedChats: 'shared-chats',
+  /** Set once chats keep read marks: before that, a chat with none counts as read. */
+  readMarks: 'read-marks',
   /** How many letters went today due only for chats: `{ day, count }`. */
   chatLetters: 'chat-letters',
   /** Friend cards from your other devices for friendships this device can't show yet. */

@@ -49,9 +49,9 @@ import {
   MAX_HANDLE_LENGTH,
   MAX_PERSONAL_MESSAGE_LENGTH,
   MAX_WRONG_TRIES,
+  markOf,
   type NewFriend,
   newCode,
-  newestMark,
   type OpenStep,
   oldIncarnation,
   openInvite,
@@ -784,6 +784,17 @@ export async function createMessenger(deps: MessengerDeps) {
       take: (states, pages) => takeChats(states, pages),
     },
   })
+  /**
+   * Where a chat is read to once you've looked: their newest message. Never yours, which can sort
+   * after a message of theirs written at the same moment that hasn't arrived yet.
+   */
+  function theirNewest(log: ChatLog): ReadMark | undefined {
+    for (let i = log.entries.length - 1; i >= 0; i--) {
+      const entry = log.entries[i]
+      if (entry !== undefined && !devices.isMine(entry.author)) return markOf(entry)
+    }
+    return undefined
+  }
   /** Entries a history page is bringing in right now: not news, so nobody is told of them. */
   const paged = new Set<string>()
   /**
@@ -1615,8 +1626,9 @@ export async function createMessenger(deps: MessengerDeps) {
     const inc = record.inc ?? (log === undefined ? dataSync.newInc() : undefined)
     const room = await pairRoom(crypto, self, record.id)
     const chat = log ?? emptyLog(room)
-    // A chat kept from before read marks counts as read up to where it was.
-    const read = record.read ?? newestMark(chat)
+    // On the first start with read marks only, a chat kept from before counts as read up to where
+    // it was, since unread wasn't kept then. After that, a chat with no mark has nothing read.
+    const read = record.read ?? (readMarksBegin ? theirNewest(chat) : undefined)
     setState('friends', record.id, {
       ...record,
       ...(inc === undefined ? {} : { inc }),
@@ -1796,6 +1808,7 @@ export async function createMessenger(deps: MessengerDeps) {
   }
 
   // Load what's stored, then connect.
+  const readMarksBegin = (await store.get(KEYS.readMarks)) !== true
   const { readable, unreadable } = splitFriendRecords(await store.get(KEYS.friends))
   // Counts include what earlier runs set aside, so every start says so again.
   const friendsAside = await setAside(KEYS.unreadableFriends, unreadable)
@@ -1806,6 +1819,10 @@ export async function createMessenger(deps: MessengerDeps) {
     const room = await pairRoom(crypto, self, record.id)
     const log = await store.get(KEYS.log(record.id))
     await addFriend(record, isChatLog(log) && log.id === room ? log : emptyLog(room))
+  }
+  if (readMarksBegin) {
+    if (readable.length > 0) await saveFriends()
+    await store.set(KEYS.readMarks, true)
   }
 
   /** Sealing keys of your devices on your list, this one's included. */
@@ -2829,7 +2846,7 @@ export async function createMessenger(deps: MessengerDeps) {
     markRead: (id: PeerId) => {
       const view = state.friends[id]
       if (view === undefined) return
-      const read = laterMark(view.read, newestMark(view.log))
+      const read = laterMark(view.read, theirNewest(view.log))
       if (view.unread !== 0) setState('friends', id, 'unread', 0)
       if (read === undefined || (view.read !== undefined && compareMarks(read, view.read) === 0))
         return

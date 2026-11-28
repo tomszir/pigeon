@@ -402,6 +402,33 @@ describe('chats on all your devices', () => {
   })
 })
 
+describe('what you haven’t read', () => {
+  it('stays unread across a reload, and reading marks it from their newest message', async () => {
+    const network = createMemoryNetwork()
+    const clock = fakeClock(NOON)
+    const rook = await messenger(network, 'rook', { clock })
+    const mika = await messenger(network, 'mika', { clock })
+    await pairWith(rook, mika)
+    const rookId = rook.messenger.self
+    const id = mika.messenger.self
+    await mika.messenger.send(rookId, 'one')
+    await mika.messenger.send(rookId, 'two')
+    await flush(400)
+    expect(rook.messenger.friend(id)?.unread).toBe(2)
+    await rook.messenger.close()
+    await flush()
+    const again = await messenger(network, 'rook', { clock, store: rook.store })
+    await flush(400)
+    expect(again.messenger.friend(id)?.unread).toBe(2)
+    await again.messenger.send(id, 'mine, last')
+    await flush(400)
+    again.messenger.markRead(id)
+    const read = again.messenger.friend(id)?.read
+    expect(read?.author).toBe(id)
+    expect(again.messenger.friend(id)?.unread).toBe(0)
+  })
+})
+
 describe('letters due only for chats', () => {
   it('go at most so many a day, so chatting never runs past what a Lighthouse takes', async () => {
     const laptop = fakeSigner('cap:laptop')

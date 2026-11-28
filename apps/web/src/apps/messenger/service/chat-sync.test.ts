@@ -23,7 +23,7 @@ const incB = 'bbbbbbbbbbbbbbbbbbbbbbbbbb'
 async function chatOf(id: string, count: number, from = 0): Promise<ChatLog> {
   let log = emptyLog(id)
   for (let i = 0; i < count; i++)
-    log = (await appendMessage(log, i % 2 === 0 ? rook : mika, `m${from + i}`, 0)).log
+    log = (await appendMessage(log, i % 2 === 0 ? rook : mika, `m${from + i}`, i)).log
   return log
 }
 
@@ -83,6 +83,21 @@ describe('pages', () => {
     expect(cut.more).toBe(true)
     expect(cut.pages.length).toBeLessThan(2)
     expect(planPages([chat], [peer([incA])], 1_000_000, 1).more).toBe(true)
+  })
+
+  it('are cut by size, and a chat whose page doesn’t fit never holds back the rest', async () => {
+    let long = emptyLog('pair:long')
+    for (let i = 0; i < 12; i++)
+      long = (await appendMessage(long, rook, 'w'.repeat(4000), 100 + i)).log
+    const heavy: HeldChat = { inc: incA, log: long }
+    const light: HeldChat = { inc: incB, log: await chatOf('pair:b', 3) }
+    const { pages, more } = planPages([heavy, light], [peer([incA, incB])], 30_000, 50)
+    expect(more).toBe(true)
+    // Some of the long chat, within the room, and all of the short one after it.
+    expect(pages.filter((page) => page.inc === incA).length).toBeGreaterThan(0)
+    expect(pages.find((page) => page.inc === incB)?.entries).toHaveLength(3)
+    const bytes = pages.reduce((sum, page) => sum + JSON.stringify(page).length, 0)
+    expect(bytes).toBeLessThanOrEqual(30_000)
   })
 
   it('aren’t sent again once carried', async () => {
