@@ -1,6 +1,6 @@
 # 0067: Shared spaces for groups and pair chats
 
-A space is a secret, a room, a member list, a chat log and an ephemeral channel. A group's member list is a chain only the owner's list writer signs, for adds, plus a set of tombs from the owner or the member, for removals and leaves, so it never needs ordering. Member devices pass each other every member's device log and keys in a new `mail:space` letter. One-time key batches go in a new `mail:keys` letter under pair or space tags. Pair chats run on the same space code with nothing changed on the wire.
+A space is a secret, a room, a member list, a chat log and an ephemeral channel. A group's member list is a chain only the owner's list writer signs, for adds, plus a set of tombs from the owner or the member, for removals and leaves, so it never needs ordering. Member devices pass each other every member's device log and keys in a new `mail:space` letter. One-time key batches go in a new `mail:keys` letter under pair or space tags. Pair chats run on the same space code. 0.9.0 changes nothing on their wire, and 0.10.0 adds only `mail:keys`.
 
 - Status: proposed
 - Date: 2026-11-28
@@ -40,7 +40,7 @@ All three keep member device changes off the owner, as 0066 requires. They diffe
 
 ### C: adds in the owner's writer chain, ends as a set of tombs (chosen)
 
-- **Adds widen** who reads, so only one device signs them: the owner's device-log writer, in a chain. A removed writer can't add after a recovery is known (see The chain after a recovery).
+- **Adds widen** who reads, so only one device signs them: the owner's device-log writer, in a chain. A writer a recovery replaced can't add once the recovery is known (see The chain after a recovery).
 - **Ends narrow** who reads, so they merge as a set. Any device of the owner can sign a removal, and any device of the member can sign a leave. A backdated tomb only takes someone out, which fails closed.
 - Removals and leaves are the same entry, so there is one rule for both.
 
@@ -83,18 +83,23 @@ Option C, with the rest of a space as below.
 | `close` | `{}`                     | ends the group. Nothing after it counts. The owner leaves this way                                                              |
 
 - `check` is base32 HMAC-SHA256(secret, `pigeon/space/v1/check`). It lets anyone holding the chain check a secret that any member forwarded, without the secret ever going into an entry.
-- **Forks.** Of two entries under one `seq`, the one a trusted writer's later entry chains through wins. Otherwise the lower signature wins, with everything after it, as device logs settle.
+- **An entry counts only when signed by the writer of its own `epoch`**, an epoch in the owner's device log as the verifier holds it.
+- **Forks.** Of two entries under one `seq`, the one for the newer epoch wins. Within one epoch the lower signature wins, with everything after it, as device logs settle.
 
 ### The chain after a recovery
 
-A writer is **trusted** when it is on the owner's newest device-log list.
+Let E be the owner's newest device-log epoch that a device holds.
 
-- **The chain counts up to its trusted tip.** That is the newest entry signed by a trusted writer, with every entry it chains back through. Entries after it count for nothing.
-- The current writer is always trusted, so normally every entry counts.
-- After a recovery that leaves the old writer off, that writer's entries count only where a trusted writer's later entry chains through them. Anything it signs after members hear of the recovery never counts.
-- **The new writer's `pin`** chains to the head it held when it signed the `recover`. Changes made before the recovery stand. Those are the window [0064](0064-threat-model-for-friends-and-small-groups.md) accepts.
-  - If it didn't hold the group then, it chains to the trusted tip, and shows the person the old writer's changes it dropped, to make again.
-- **A group with no trusted tip waits.** That happens only when the device that opened it was the writer a recovery left off. Nothing is sealed for the group, and it says it is waiting for the owner's new device.
+- **The chain counts up to its newest entry for epoch E**, with every entry it chains back through. Entries for older epochs past that point count for nothing, whoever signed them, even a device the recovery kept on the list.
+- With no recovery, E is 0 and every entry counts.
+- **After a recovery, the group waits until E's writer signs a `pin`.** Nothing is sealed for it, and it says it is waiting for the owner's new device. This fails closed: once the recovery is known, nothing the old writer signs can widen the group.
+- **The new writer pins** at its first start once it holds the group:
+  - **If it held the group when it signed the `recover`,** it chains to the head it held then. Changes made before the recovery stand. Those are the window [0064](0064-threat-model-for-friends-and-small-groups.md) accepts.
+  - **Otherwise it holds the group only from a space card or a welcome** (see Your own devices).
+    - Before it pins, it shows the person every member the chain adds, newest first with their dates.
+    - Anyone they don't recognise gets a tomb, sent in the same letter as the pin, so no member takes the pin without them.
+    - It then chains to the best head it holds: the longest chain, with forks settled as above.
+- **A recovery is the usual way to replace a lost writer,** so every group the person owns waits until their new device runs with it. Groups they are only a member of don't wait.
 
 ### Tombs
 
@@ -126,7 +131,7 @@ This settles the second item 0066 left open: every member device gets each membe
 
 | Field     | Holds                                                                                                                                                                              |
 | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `summary` | what the sender holds: the chain's head, a digest of its tombs, and each member's device-log head                                                                                  |
+| `summary` | what the sender holds: the chain's head, a digest of its tombs, each member's device-log head and its secret `gen`                                                                 |
 | `chain`   | entries the recipients aren't known to hold                                                                                                                                        |
 | `tombs`   | the same, for tombs                                                                                                                                                                |
 | `logs`    | members' device logs, the owner's included, newer than the recipients are known to hold                                                                                            |
@@ -134,15 +139,22 @@ This settles the second item 0066 left open: every member device gets each membe
 | `secret`  | `{ gen, secret }` for a recipient that lacks the newest `gen`                                                                                                                      |
 | `pad`     | spaces bringing its JSON to 4, 16 or 40 KB                                                                                                                                         |
 
-- **A Lighthouse statement** is `{ v: "pigeon/lighthouses/v1", identity, device, list, changedAt, sig }`: up to 4 addresses, signed by a device on that identity's log. The newest `changedAt` wins, refused when more than a day ahead of the clock. Without it, one member could send another's mail to a Lighthouse they never chose.
+- **A Lighthouse statement** is `{ v: "pigeon/lighthouses/v1", identity, device, list, changedAt, sig }`: up to 4 addresses, signed by a device on that identity's log that counts under [protocol.md](../protocol.md)'s Removed devices rule. The newest `changedAt` wins. A statement more than a day ahead of the clock is refused. Without the signature, one member could send another's mail to a Lighthouse they never chose.
+  - Each member device puts its own statement in the first `mail:space` it sends after taking a welcome.
+  - Until a member's statement is held, mail to them goes where `hello` said, for a friend, or to the official Lighthouses otherwise, as mail to someone whose Lighthouses are unknown does today.
 - **Everything counts by its own signature,** never by who forwarded it: device logs by their writer, keys by their device, Lighthouse statements by a device on that identity's log, chain entries by the owner's writer, tombs by their signer, and a secret by the chain's `check` for its `gen`. A member relaying for others can withhold or send stale data. It can't forge it or send mail elsewhere.
-- **Every letter carries its sender's device log** ([protocol.md](../protocol.md), Letters on the wire). So a member's own removal of a device reaches everyone they write to, whatever a relaying member does.
+- **A member's own device changes reach everyone without a relay.**
+  - Each member device sends its own log, at once, to every member device when the log changes.
+  - Every letter names its sender's device-log `head` ([protocol.md](../protocol.md), Letters on the wire).
+  - A recipient holding an older log for that member leaves the letter until it holds the newer log, and sends its summary, which makes the sender send the log.
 - **Who sends what:**
   - Each member device sends its own member's log and book to every member device when either changes, and to a member's devices when that member is added.
-  - Any member device sends what another member device is known to lack. The owner's writer sends chain entries and new secrets.
+  - **A new tomb or chain entry goes at once** to every live member's devices, the departed member's excepted, from the device that signed it. It doesn't wait on anyone's summary.
+  - Any device that takes a tomb or chain entry it didn't hold forwards it in its next coalesced letter. A removal is known to a device once it holds the tomb.
+  - Any member device sends what another member device is known to lack. The owner's writer sends new secrets.
   - Your own devices send each other groups as space cards in `mail:sync` (see Your own devices).
 - **Sealing and tags.**
-  - Sealed to each live member's active devices, one blob per member, under the space tags of the newest `gen` the sender holds.
+  - Sealed to each live member's active devices, one blob per member, under that member's sealing `gen` (see Replacing a group's secret).
   - To a member just added, it goes under the pair tags the sender shares with them. The owner always has these.
   - Coalesced 5 seconds after the last change. At most 50 a UTC day per device per space.
   - What doesn't fit goes in the next letter.
@@ -182,21 +194,38 @@ This settles the open item in 0066. It is built with 0.10.0. The kind is reserve
 ### Group letters and receipts
 
 - **`mail:letter`** keeps its body `{ log, entries }`, with `list` added when `log` is a space: the chain head `{ epoch, seq }` it was written under. A member added after that head sees the gap explained.
-- **Recipients** are the live members as 0066 says, one blob each, under the space tags for that member.
+- **Recipients** are the live members as 0066 says, one blob each, under the space tags of that member's sealing `gen`.
 - **Receipts** stay per device, put under the space tags for the sender's identity. A member has a message when any of their devices receipted it, or one of their syncs holds it. That gives the panel's mark and "Not mailed to Sam yet".
 
 ### Replacing a group's secret
 
 - **The owner's writer replaces it** with a `rekey` entry when it learns of a tomb or of a member's device removal. It then sends the new secret in `mail:space`, under the old `gen`'s tags.
 - **Any member device forwards** the secret to member devices that lack it. Receivers check it against `check`.
-- **A device holding `gen` n** joins rooms and seals mail under n. It fetches under n − 1's tags for 30 days after it took n, then lets n − 1 go.
+- **A member's sealing `gen`** is the newest `gen` that all of that member's active devices are known to hold, from their summaries or from a receipt for mail sealed under it. A member's mail goes under it, so it always arrives under a secret every one of their devices holds, and a closed device's push tags ([0068](0068-notifications-while-pigeon-is-closed.md)) still match after a `rekey`.
+- **A device holding `gen` n** joins rooms under n. It keeps fetching under its member's sealing `gen`, and every `gen` between that and n. It lets an older `gen` go once its own devices have all moved past it and 30 days have passed.
+- **A device that knows of a `gen` it doesn't hold** keeps fetching under the newest `gen` it does hold, and says that `gen` in its summary.
+- **A device left behind gets the secret under tags it can still read:**
+  - It counts as left behind when it is still on an older `gen` 30 days after that `gen`'s successor.
+  - From then on, any member device that is a friend of its member sends the secret under their pair tags. The owner always is one, unless they have unfriended since.
+  - Its own devices send it as a space card.
+  - So a device away longer than mail lives still comes back to the group.
 - **Meanwhile,** whoever holds an old secret sees when members are online in the room, their IP addresses unless relay-only is on, and that mail waits. They read nothing: no wrap is made for them, and they can't prove a connection. This lag is the price of keeping the secret single-writer.
+
+### Push (0068)
+
+[0068](0068-notifications-while-pigeon-is-closed.md) asks three things of this record. All three are met.
+
+1. **Tags computable ahead.** Every tag a letter for a device can arrive under is HMAC-SHA256 of a secret the device holds, its identity and a UTC date: the pair secret, or the space secret of the member's sealing `gen`. A device can compute them 14 days or more ahead, with no state only a running Pigeon has.
+   - A `rekey` doesn't break this. Mail stays under the older `gen` until all that member's devices hold the newer one.
+   - A group joined while the device is closed gets named notices once Pigeon opens and registers its tags. The welcome comes under pair tags, which carry no bell. 0068 already says the same for friends added since.
+2. **One blob per recipient.** One blob per member, sealed to that member's active devices, as 0066 has it. The bell goes with it, sealed to the same devices.
+3. **An id and a name.** A group's id is its 16-byte id and its name is from `open` or the newest `name`. A pair space's id is its incarnation and its name is the friend's. The devices on each member's newest log are the list the worker's table holds.
 
 ### Pair chats on spaces
 
 - **A pair chat is a pair space** read from the friend record as it is stored: its incarnation, pair secret, chat log and rooms.
 - **The Messenger runs one space session** for pair and group chats: rooms, proving, chat catch-up, letters, receipts, history pages and the ephemeral channel.
-- **Nothing changes on the wire or in storage for pair chats.** Rooms, tags, letter bodies and chat ids stay as they are. So there is nothing to migrate and no second format.
+- **0.9.0 changes nothing on the wire or in storage for pair chats.** Rooms, tags, letter bodies and chat ids stay as they are. So there is nothing to migrate and no second format. 0.10.0 adds `mail:keys` as a new kind, beside the rest.
 - **Signed logs stay verifiable.** Chat entries keep their `log`, and the untyped signatures from up to 0.8.3 are still checked, never signed (#287).
 - **What pair spaces use from this record:** `mail:keys` under pair tags, from 0.10.0. They have no chain, no tombs and no `mail:space`, since a friendship's two members are fixed and its ends are already decided ([0023](0023-removing-a-friend-tells-them.md), [0062](0062-your-devices-in-step-through-a-shared-log.md)).
 - **Your own devices** stay on the self room, the self mailbox and the shared log of 0062. They don't become a space.
@@ -214,6 +243,19 @@ This settles the open item in 0066. It is built with 0.10.0. The kind is reserve
 - **For pair chats, this record recommends the same rule in 0062's shared log.** A device holding a farewell for an incarnation the log hasn't tombed writes the `tomb`. Tombs are final, so the farewell wins over a card for the same friendship. A new pairing is still a new incarnation.
 - #295 stays its own fix and test.
 
+### After the review
+
+One pass, scoped to [0064](0064-threat-model-for-friends-and-small-groups.md), before anything was built. It refined the following:
+
+- A group waits after any recovery of its owner until the new writer pins.
+- A pin taken from cards or welcomes first shows the person every member it adds.
+- Older-epoch entries past the newest epoch's entry never count, and newer epochs win forks.
+- New tombs and chain entries are sent at once and forwarded.
+- Summaries carry the secret `gen`, mail goes under each member's sealing `gen`, and a device left behind gets the secret under pair tags.
+- A letter's device-log `head` makes a recipient fetch the newer log, in place of a log every letter was wrongly said to carry.
+- Lighthouse statements say how they first go out and what is used meanwhile.
+- Pair chats gain `mail:keys` in 0.10.0.
+
 ### Model
 
 #### A member, per (space, member)
@@ -229,11 +271,11 @@ This settles the open item in 0066. It is built with 0.10.0. The kind is reserve
 
 #### A group, per device
 
-| State     | Entered when                                                  | Left when                                                             |
-| --------- | ------------------------------------------------------------- | --------------------------------------------------------------------- |
-| `waiting` | the chain has no trusted tip (see The chain after a recovery) | a trusted writer's entry arrives: `open`                              |
-| `open`    | it has a trusted tip, holding `open`                          | `close` counts: `closed`. A recovery leaves no trusted tip: `waiting` |
-| `closed`  | `close` counts                                                | never. Read-only, nothing sealed, rooms left                          |
+| State     | Entered when                                                                 | Left when                                                              |
+| --------- | ---------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| `waiting` | the owner's newest epoch has no chain entry (see The chain after a recovery) | its writer's `pin` arrives: `open`                                     |
+| `open`    | the chain counts, holding `open`                                             | `close` counts: `closed`. A newer owner epoch with no entry: `waiting` |
+| `closed`  | `close` counts                                                               | never. Read-only, nothing sealed, rooms left                           |
 
 #### A member's device
 
@@ -248,18 +290,18 @@ As 0066's Recipients and Events: active on the member's newest log once its sign
 | A removed member is added again            | a new `inc`. In again from then, with a line saying so. Nothing sent while out is mailed to them                                                      |
 | A member's device log adds a device        | as 0066: wraps for it once its keys are held. Its own devices send it the group as a space card                                                       |
 | A member's device log removes a device     | as 0066: stops wrapping at once. The writer rekeys                                                                                                    |
-| A recovery leaves the owner's writer off   | the chain counts to its trusted tip until the new writer's `pin`                                                                                      |
+| A recovery replaces the owner's writer     | waits, sealing nothing, until the new writer's `pin`                                                                                                  |
 | `rekey`                                    | takes the secret when it arrives and checks; moves rooms and tags                                                                                     |
 | `close`                                    | read-only. Stops sealing and leaves the rooms                                                                                                         |
 
 #### Invariants
 
 1. **Converges.** Two devices holding the same chain entries, tombs and device logs compute the same members, recipients, secret `gen` and chat entries, whatever the arrival order. The chain is single-writer with one fork rule. Tombs are a grow-only set. The cut depends only on tombs.
-2. **No outsider.** A content key is wrapped only for devices active on the newest logs of members live in the counting chain, as the sender holds them. Only the owner's trusted writer widens that set. A device known removed, or a writer a known recovery left off, can't.
+2. **No outsider.** A content key is wrapped only for devices active on the newest logs of members live in the counting chain, as the sender holds them. Only the writer of the owner's newest epoch widens that set. A device known removed, or a writer a known recovery replaced, can't.
 3. **Ends are final.** A tomb ends its incarnation everywhere it arrives. Only a new `add` brings someone back, and everyone sees it as a system line.
 4. **No forging through a relay.** Everything in `mail:space`, `space-state` and space cards counts by its own signature or `check`. A member can withhold, not forge.
 5. **No secret in an entry.** The space secret travels only sealed to devices. The chain holds only its `check`.
-6. **Pair chats unchanged.** Nothing a released Pigeon signed or stored for a pair chat changes.
+6. **Pair chats unchanged.** Nothing a released Pigeon signed or stored for a pair chat changes. The only addition, from 0.10.0, is `mail:keys`.
 7. **Liveness.** Member device changes never wait on the owner. Removals and leaves wait on nobody. Adds, renames and rekeys wait on the owner's writer.
 
 #### Concurrent changes
@@ -275,7 +317,7 @@ As 0066's Recipients and Events: active on the member's newest log once its sign
 - **Member changes wait on one device.** The owner adds, renames and rekeys only from the device that writes their device list, as linking does today. Other owner devices show which device to use. Removals work from any device.
 - **Mail keeps its shape.** One blob per member, under per-member tags, at the member's Lighthouses. `mail:space` and `mail:keys` are two new kinds under tags the Lighthouse already can't tell apart.
 - **New signed forms:** `pigeon/space-entry/v1`, `pigeon/space-tomb/v1`, `pigeon/lighthouses/v1` and `pigeon/olm-one-time/v1`. No new primitive or dependency: Ed25519, HMAC-SHA256, HKDF-SHA256 and HPKE as today, and vodozemac as 0066 approved.
-- **A recovery that takes the owner's writer** drops that writer's unpinned changes, and can leave a group waiting until the owner's new device runs. That is rare, and it fails closed.
+- **A recovery of the owner** leaves every group they own waiting until their new device runs and pins. If that device didn't hold the group, the person checks its members first. This fails closed.
 - **An old secret shows presence and mail timing** until the writer replaces it, as an old pair secret does before its replacement.
 - **The owner can't hand the group on.** Leaving means closing it.
 - **No group invite links.** Members are the owner's friends. A link for someone who isn't a friend yet needs its own design.
