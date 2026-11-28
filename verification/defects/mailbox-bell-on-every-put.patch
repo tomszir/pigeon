@@ -1,0 +1,17 @@
+defect: every put carries a bell, receipts and your own devices' mail among them
+test: apps/web src/apps/messenger/service/mailbox.test.ts
+expect: rings nothing else
+
+diff --git i/apps/web/src/apps/messenger/service/mailbox.ts w/apps/web/src/apps/messenger/service/mailbox.ts
+index 8ad1c12..0944a4b 100644
+--- i/apps/web/src/apps/messenger/service/mailbox.ts
++++ w/apps/web/src/apps/messenger/service/mailbox.ts
+@@ -300,7 +300,7 @@ export function createMailbox(deps: MailboxDeps): Mailbox {
+    * answer, and no copy of a letter to your own devices.
+    */
+   function ringFor(kind: MailKind, id: string, body: Json, to: Recipient): Ring | undefined {
+-    if (kind === 'invite') return { kind: 'invite', id }
++    if (kind !== 'letter') return { kind: 'invite', id }
+     if (kind !== 'letter' || to.identity === deps.self || to.tags !== undefined) return undefined
+     const space = (body as { log?: unknown } | null)?.log
+     return typeof space === 'string' ? { kind: 'letter', space, id } : undefined

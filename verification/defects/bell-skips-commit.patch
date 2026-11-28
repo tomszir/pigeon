@@ -1,0 +1,17 @@
+defect: the worker opens a pushed blob committed to another kind before refusing it, so a letter relayed as a push is opened
+test: packages/core src/mail/bell.test.ts
+expect: a letter blob relayed as a push is junk, and nothing inside it is opened
+
+diff --git i/packages/core/src/mail/bell.ts w/packages/core/src/mail/bell.ts
+index 6d49d39..62dd58b 100644
+--- i/packages/core/src/mail/bell.ts
++++ w/packages/core/src/mail/bell.ts
+@@ -177,7 +177,7 @@ export async function checkBell(
+   context: BellContext,
+ ): Promise<BellVerdict> {
+   // 1 and 2: only a `v: 2` blob committed to `mail:bell` has its content opened.
+-  const opened = await openSealed(crypto, seal, sealer, bytes, ['bell'], [2])
++  const opened = await openSealed(crypto, seal, sealer, bytes, ['bell', 'letter', 'invite'], [2])
+   if (!opened.ok) {
+     const why = {
+       malformed: 'malformed',
