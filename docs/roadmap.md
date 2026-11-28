@@ -48,7 +48,7 @@ The next releases, in build order. Each matches a GitHub milestone of the same n
 - Group chat format: each member's name and colour above their panels, one mark per message with who has it, one envelope naming everyone who left letters, join and leave lines, "Ren and Sam are typing". Fixed once the protocol work is.
 - Pigeon on your phone:
   - installable to the Home Screen
-  - Web Push through the Lighthouse, as [0068](decisions/0068-notifications-while-pigeon-is-closed.md) proposes: a device registers one subscription and 14 days of tags at up to two of its own Lighthouses, and each put carries a sealed bell that the closed phone's service worker opens to say who wrote
+  - Web Push through the Lighthouse, as [0068](decisions/0068-notifications-while-pigeon-is-closed.md) decides: a device registers one subscription and 14 days of tags at up to two of its own Lighthouses, and each put carries a sealed bell that the closed phone's service worker opens to say who wrote
   - opt-in per device, saying what the push service learns (when, never what)
   - on iPhone, web push works only for Home Screen apps
 
