@@ -8,6 +8,10 @@
 // your device log. Each carries this device's device log, its summary and the entries its
 // recipients aren't known to hold, padded so a Lighthouse sees one of three sizes. What's owed is
 // stored until a letter is handed to the outbox, so a reload inside the wait still sends it.
+//
+// A letter also says which friendships this device holds a pair secret for, and carries friend
+// cards (friend-cards.ts) for those another device said it lacks, as many as fit beside the
+// entries; the rest go in the next letter.
 import {
   appendShared,
   batchShared,
@@ -23,6 +27,7 @@ import {
   type Json,
   type Letter,
   MAX_SYNC_BATCH,
+  MAX_SYNC_CARDS,
   missingShared,
   newPeer,
   type PeerId,
@@ -48,6 +53,7 @@ import {
 import { type Accessor, createSignal } from 'solid-js'
 import type { Clock } from '../../../platform/clock/clock.ts'
 import type { Store } from '../../../platform/storage/storage.ts'
+import { type CardPeer, dueCards } from './friend-cards.ts'
 import type { Mailbox, Recipient } from './mailbox.ts'
 import { KEYS } from './stored.ts'
 
@@ -59,6 +65,24 @@ export const SYNC_PADS: readonly number[] = [4096, 16_384, 40_960]
 
 /** Entries' bytes in one `sync-entries` message, well inside one envelope. */
 const ROOM_ENTRY_BYTES = 40_000
+
+/** The most a letter's body holds before its pad: the largest pad, with room for the field. */
+const LETTER_BYTES = (SYNC_PADS.at(-1) as number) - 16
+
+/** Friend cards beside the log: what this device holds, and sending and taking cards. */
+export interface CardSource {
+  /** The friendships this device holds a pair secret for. */
+  readonly holds: () => readonly string[]
+  /** Those whose cards it sends: held, and live on the friend's side too. */
+  readonly sendable: () => readonly string[]
+  /** The card for `inc`, or undefined when it no longer has one. */
+  readonly card: (inc: string) => Promise<Json | undefined>
+  /**
+   * Cards from another of your devices, after its entries were taken: `from` sent them, in a
+   * letter carrying `log`, its device log then.
+   */
+  readonly take: (cards: readonly unknown[], from: PeerId, log: DeviceLog) => Promise<void>
+}
 
 export interface SharedLogDeps {
   readonly crypto: Crypto
@@ -78,6 +102,8 @@ export interface SharedLogDeps {
   readonly announce?: (() => void) | undefined
   /** What this device shows changed. */
   readonly onChange?: ((view: SharedView, before: SharedView) => Promise<void>) | undefined
+  /** Friend cards; without them, letters carry the log alone. */
+  readonly cards?: CardSource | undefined
 }
 
 export interface SharedLogKeeper {
@@ -101,6 +127,8 @@ export interface SharedLogKeeper {
    * that counts, so what they delivered before keeps counting however fast their clocks ran.
    */
   readonly removalAt: (removed: readonly PeerId[]) => number
+  /** The friendships this device holds may have changed: said, and cards sent, at the next send. */
+  readonly holdsChanged: () => void
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -150,6 +178,33 @@ export async function loadSharedLog(deps: SharedLogDeps): Promise<SharedLogKeepe
       : [],
   )
 
+  /** Per other device: what it said it holds, the cards carried to it, and what it was told. */
+  const storedHolds = await store.get(KEYS.sharedHolds)
+  const cardPeers = new Map<PeerId, CardPeer & { readonly told?: string | undefined }>(
+    isObject(storedHolds)
+      ? Object.entries(storedHolds).flatMap(([device, value]) => {
+          if (!isObject(value)) return []
+          const holds = Array.isArray(value['holds'])
+            ? new Set(value['holds'].filter((inc): inc is string => typeof inc === 'string'))
+            : undefined
+          const told = typeof value['told'] === 'string' ? value['told'] : undefined
+          return [[device, { holds, carried: new Set<string>(), told }]]
+        })
+      : [],
+  )
+  const cardPeer = (device: PeerId) =>
+    cardPeers.get(device) ?? { holds: undefined, carried: new Set<string>() }
+  async function keepHolds() {
+    const kept = [...cardPeers].map(([device, peer]) => [
+      device,
+      {
+        ...(peer.holds === undefined ? {} : { holds: [...peer.holds].sort() }),
+        ...(peer.told === undefined ? {} : { told: peer.told }),
+      },
+    ])
+    await store.set(KEYS.sharedHolds, Object.fromEntries(kept))
+  }
+
   const active = () => deps.devices.status() === 'active'
   const context = (): FoldContext => {
     const devices = deps.devices.own()
@@ -171,6 +226,8 @@ export async function loadSharedLog(deps: SharedLogDeps): Promise<SharedLogKeepe
     if (viewKey(next) === viewKey(before)) return
     setView(next)
     await deps.onChange?.(next, before)
+    // Shows a friendship this device lacks, however its add came: its card is asked for.
+    if (lacksCards()) soon()
   }
 
   async function changed(entries: readonly SharedEntry[]) {
@@ -222,20 +279,77 @@ export async function loadSharedLog(deps: SharedLogDeps): Promise<SharedLogKeepe
     const listed = new Set(deviceState(deps.devices.own()).active.keys())
     const due = new Map(to.map((device) => [device, peers.get(device) ?? newPeer()]))
     const letter = await planLetter(crypto, log, due, listed)
-    if (letter === undefined) return settle(at)
+    const { cards } = deps
+    const holds = cards === undefined ? [] : [...new Set(cards.holds())].sort()
+    const told = holds.join(',')
+    const owedCards = cards === undefined ? [] : dueCards(cards.sendable(), to.map(cardPeer))
+    // What it holds goes in every letter, and in one of its own only when the log shows a
+    // friendship this device lacks and a device wasn't told since: that's how it asks for cards.
+    const tell = lacksCards() && to.some((device) => cardPeer(device).told !== told)
+    if (letter === undefined && owedCards.length === 0 && !tell) return settle(at)
     const recipient = await deps.recipient(to)
     if (recipient === undefined) return
-    const body = syncBody({
+    const base = {
       log: deps.devices.own(),
-      summary: letter.summary,
-      entries: letter.entries,
-    })
+      summary: letter?.summary ?? (await summarizeShared(crypto, log)),
+      entries: letter?.entries ?? [],
+      holds,
+    }
+    // As many cards as fit beside the entries; the rest go in the next letter. One that couldn't
+    // fit even alone is never sent, rather than tried for ever.
+    let size = JSON.stringify(syncBody({ ...base, cards: [] })).length
+    const sent: string[] = []
+    const carded: Json[] = []
+    let moreCards = false
+    for (const inc of owedCards) {
+      if (carded.length >= MAX_SYNC_CARDS) {
+        moreCards = true
+        break
+      }
+      const card = await cards?.card(inc)
+      if (card === undefined) continue
+      const bytes = JSON.stringify(card).length + 1
+      if (size + bytes > LETTER_BYTES) {
+        if (carded.length === 0 && base.entries.length === 0) sent.push(inc)
+        else moreCards = true
+        continue
+      }
+      carded.push(card)
+      sent.push(inc)
+      size += bytes
+    }
+    const body = syncBody({ ...base, cards: carded })
     // For them alone when put again, and kept until each has taken it: each letter carries only
     // what earlier ones didn't, so none takes another's place.
     await deps.mailbox.send(SYNC_MAIL_KIND, recipient, padded(body), { pinned: true })
-    for (const [device, peer] of letter.peers) peers.set(device, peer)
+    for (const [device, peer] of letter?.peers ?? []) peers.set(device, peer)
+    if (cards !== undefined) {
+      for (const device of to) {
+        const peer = cardPeer(device)
+        const lacks = sent.filter((inc) => peer.holds !== undefined && !peer.holds.has(inc))
+        cardPeers.set(device, { ...peer, carried: new Set([...peer.carried, ...lacks]), told })
+      }
+      await keepHolds()
+    }
     await settle(at)
-    if (letter.more) soon()
+    if (letter?.more === true || moreCards) soon()
+  }
+
+  /** The log shows a friendship this device holds no pair secret for. */
+  function lacksCards(): boolean {
+    if (deps.cards === undefined) return false
+    const held = new Set(deps.cards.holds())
+    return [...view().shown.values()].some((friendship) => !held.has(friendship.inc))
+  }
+
+  /** `device` said which friendships it holds: what it lacks that this device can send goes soon. */
+  async function heardHolds(device: PeerId, holds: ReadonlySet<string>) {
+    const peer = cardPeer(device)
+    const carried = new Set([...peer.carried].filter((inc) => !holds.has(inc)))
+    cardPeers.set(device, { ...peer, holds, carried })
+    await keepHolds()
+    const sendable = deps.cards?.sendable() ?? []
+    if (sendable.some((inc) => !holds.has(inc) && !carried.has(inc))) soon()
   }
 
   /** `device` said what it holds; `behind`, it holds more than this device does now. */
@@ -257,8 +371,9 @@ export async function loadSharedLog(deps: SharedLogDeps): Promise<SharedLogKeepe
   /** A device that sent from your list as it is now, merged with what it carried. */
   const counts = (device: PeerId) => syncCounts(deps.devices.own(), device, signer.id)
 
-  // Owed before a reload: sent after the wait, or at the next mail check.
-  if (owed) soon()
+  // Owed before a reload, or a friendship shown that this device lacks: sent after the wait, or
+  // at the next mail check.
+  if (owed || lacksCards()) soon()
 
   return {
     view,
@@ -282,6 +397,11 @@ export async function loadSharedLog(deps: SharedLogDeps): Promise<SharedLogKeepe
       if (body === undefined) return true
       if (deps.stopped() || !counts(letter.from)) return false
       await take(body.entries)
+      // Cards after entries, so the adds that came with them show first.
+      if (deps.cards !== undefined) {
+        if (body.cards.length > 0) await deps.cards.take(body.cards, letter.from, body.log)
+        if (body.holds !== undefined) await heardHolds(letter.from, body.holds)
+      }
       // It holds more than it carried, perhaps for what it thought this device held: it's
       // answered with this device's summary, so it learns what to send.
       const behind = await behindShared(crypto, log, body.summary)
@@ -321,5 +441,8 @@ export async function loadSharedLog(deps: SharedLogDeps): Promise<SharedLogKeepe
         soon()
       }),
     removalAt: (removed) => removalAt(log, removed, clock.now()),
+    holdsChanged: () => {
+      if (deps.cards !== undefined) soon()
+    },
   }
 }

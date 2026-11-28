@@ -59,7 +59,26 @@ export interface FriendRecord {
   readonly renew?: boolean | undefined
   /** The secret proposed here after that removal, until a round begins from it. */
   readonly begun?: string | undefined
+  /**
+   * For a secret taken from another of your devices' cards: the removals every device it passed
+   * through had heard of, so the device that writes your list knows whether a removed device may
+   * have been sealed it. Only for `secret`: a replacement since was sealed to the list as merged.
+   */
+  readonly knows?: SecretKnows | undefined
 }
+
+/** The removals heard of along the way a secret came, for that secret alone. */
+export interface SecretKnows {
+  readonly secret: string
+  readonly removed: readonly PeerId[]
+}
+
+export const isSecretKnows = (value: unknown): value is SecretKnows =>
+  typeof value === 'object' &&
+  value !== null &&
+  typeof (value as SecretKnows).secret === 'string' &&
+  Array.isArray((value as SecretKnows).removed) &&
+  (value as SecretKnows).removed.every((id) => typeof id === 'string' && isPeerId(id))
 
 /** A friend you removed who hasn't been told yet, and where to find them. */
 export interface FarewellRecord {
@@ -151,6 +170,13 @@ export const KEYS = {
   sharedLog: 'shared-log',
   /** What each of your other devices last said its shared log holds: its summary. */
   sharedKnown: 'shared-known',
+  /**
+   * Per other device of yours: the friendships it last said it holds a pair secret for, and what
+   * this device last told it it holds.
+   */
+  sharedHolds: 'shared-holds',
+  /** Friend cards from your other devices for friendships this device can't show yet. */
+  waitingCards: 'friend-cards-waiting',
   /** Shared-log changes not yet handed to the outbox, so a reload before the wait sends them. */
   syncOwed: 'sync-owed',
   /** What a friend's devices (or your own, under your own id) said about their mail. */
@@ -181,6 +207,7 @@ export function isFriendRecord(record: unknown): record is FriendRecord {
     (record['petname'] === undefined || typeof record['petname'] === 'string') &&
     (record['mutedUntil'] === undefined || typeof record['mutedUntil'] === 'number') &&
     (record['removedYouAt'] === undefined || typeof record['removedYouAt'] === 'number') &&
+    (record['knows'] === undefined || isSecretKnows(record['knows'])) &&
     isPlace(record)
   )
 }
@@ -317,8 +344,15 @@ const importedFriend = (record: FriendRecord): FriendRecord | undefined => {
     ...(record.prior === undefined ? {} : { prior: record.prior }),
     ...(record.renew === undefined ? {} : { renew: record.renew }),
     ...(record.begun === undefined ? {} : { begun: record.begun }),
+    ...(record.knows === undefined
+      ? {}
+      : { knows: { secret: record.knows.secret, removed: [...record.knows.removed] } }),
   }
 }
+
+/** One friend record from elsewhere, with only the fields Pigeon knows, or undefined. */
+export const readFriend = (value: unknown): FriendRecord | undefined =>
+  isFriendRecord(value) ? importedFriend(value) : undefined
 
 /** Friends from a file: undefined if any is unreadable or has a name over the limit. */
 export function importedFriends(value: unknown): readonly FriendRecord[] | undefined {
@@ -343,7 +377,7 @@ export function bundleFriends(
   const readable: FriendRecord[] = []
   const unreadable: unknown[] = []
   for (const record of value) {
-    const friend = isFriendRecord(record) ? importedFriend(record) : undefined
+    const friend = readFriend(record)
     if (friend === undefined) unreadable.push(record)
     else readable.push(friend)
   }

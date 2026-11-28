@@ -1,7 +1,13 @@
 // Friends, petnames, mutes, blocks and the relay setting kept in step on your devices: changed on
 // one, they show on the others, whether the two meet in the self room or only through the self
 // mailbox.
-import { appendDeviceEntry, emptyDeviceLog, readOp, type SharedEntry } from '@pigeon/core'
+import {
+  appendDeviceEntry,
+  emptyDeviceLog,
+  oldIncarnation,
+  readOp,
+  type SharedEntry,
+} from '@pigeon/core'
 import { createMemoryNetwork, fakeCrypto, fakeSigner, flush } from '@pigeon/core/testing'
 import { describe, expect, it } from 'vitest'
 import { createMemoryStore } from '../../../platform/storage/memory-storage.ts'
@@ -17,6 +23,7 @@ import {
 } from '../testing/messengers.ts'
 import { createDataSync } from './data-sync.ts'
 import { MUTED_FOREVER } from './friends.ts'
+import { LETTER_WAIT_MS } from './letters.ts'
 import { loadSharedLog, SYNC_WAIT_MS } from './shared-log.ts'
 
 type Side = Awaited<ReturnType<typeof messenger>>
@@ -192,5 +199,153 @@ describe('a removal', () => {
     expect(log.entries.findLast((entry) => entry.kind === 'remove')?.at).toBe((stamped ?? 0) + 1)
     // What the phone delivered before its removal still counts.
     expect(laptop.messenger.settings().relayOnly).toBe(true)
+  })
+})
+
+/** Both sides' mail, `rounds` times over, with the waits a letter takes: nothing meets live. */
+async function byMail(sides: readonly Side[], clock: ReturnType<typeof fakeClock>, rounds = 3) {
+  for (let i = 0; i < rounds; i++) {
+    await clock.tick(SYNC_WAIT_MS)
+    await flush(800)
+    for (const side of sides) {
+      await side.messenger.checkMail()
+      await flush(800)
+    }
+  }
+}
+
+/** Forgets what the shared log made of `side`'s friends, as a Pigeon from before it kept them. */
+async function asBeforeTheLog(side: Side) {
+  const friends = (await side.store.get('friends')) as Record<string, unknown>[]
+  await side.store.set(
+    'friends',
+    friends.map(({ inc: _inc, ...rest }) => rest),
+  )
+  for (const key of ['shared-log', 'shared-known', 'shared-holds', 'sync-owed'])
+    await side.store.delete(key)
+}
+
+describe('friends made on another device', () => {
+  it('reach a phone that hears only by mail, which then writes to them', async () => {
+    const network = createMemoryNetwork()
+    const clock = fakeClock(NOON)
+    const lighthouse = testLighthouse(clock)
+    const laptop = await messenger(network, 'rook', { clock, lighthouse })
+    await laptop.messenger.setProfile({ handle: 'Rook', status: 'online', message: '' })
+    const { device: phone } = await linkDevice(network, laptop, 'rook-phone', clock, lighthouse)
+    await flush(400)
+    await away(phone)
+    // Mika becomes a friend on the laptop while the phone is away.
+    const mika = await messenger(network, 'mika', { clock, lighthouse })
+    await pairWith(laptop, mika)
+    const id = mika.messenger.self
+    const back = await messenger(createMemoryNetwork(), 'rook-phone', {
+      clock,
+      lighthouse,
+      store: phone.store,
+    })
+    await flush(400)
+    await byMail([back, laptop], clock)
+    const there = back.messenger.friend(id)
+    expect(there?.handle).toBe('Mika')
+    expect(there?.inc).toBe(laptop.messenger.friend(id)?.inc)
+    expect(there?.secret).toBe(laptop.messenger.friend(id)?.secret)
+    // It keeps what the letter that brought it had heard of: no removals.
+    expect(there?.knows).toEqual({ secret: there?.secret, removed: [] })
+    // Mika never meets the phone: what it writes reaches her by mail.
+    await back.messenger.send(id, 'from the phone')
+    await clock.tick(LETTER_WAIT_MS)
+    await flush(800)
+    await mika.messenger.checkMail()
+    await flush(800)
+    const rook = mika.messenger.friend(laptop.messenger.self)
+    expect(rook?.log.entries.map((entry) => entry.text)).toContain('from the phone')
+  })
+
+  it('reach a phone that meets the laptop in the self room, sealed in the self mailbox', async () => {
+    const network = createMemoryNetwork()
+    const clock = fakeClock(NOON)
+    const lighthouse = testLighthouse(clock)
+    const laptop = await messenger(network, 'rook', { clock, lighthouse })
+    await laptop.messenger.setProfile({ handle: 'Rook', status: 'online', message: '' })
+    const { device: phone } = await linkDevice(network, laptop, 'rook-phone', clock, lighthouse)
+    await flush(400)
+    const mika = await messenger(network, 'mika', { clock, lighthouse })
+    await pairWith(laptop, mika)
+    const id = mika.messenger.self
+    // The add reaches the phone in the self room; the card only by mail.
+    await flush(800)
+    expect(phone.messenger.friend(id)).toBeUndefined()
+    await byMail([phone, laptop], clock)
+    expect(phone.messenger.friend(id)?.secret).toBe(laptop.messenger.friend(id)?.secret)
+  })
+
+  it('names a friendship from before the shared log from the friend, and writes its add', async () => {
+    const network = createMemoryNetwork()
+    const clock = fakeClock(NOON)
+    const rook = await messenger(network, 'rook', { clock })
+    const mika = await messenger(network, 'mika', { clock })
+    await pairWith(rook, mika)
+    const id = mika.messenger.self
+    await rook.messenger.close()
+    await flush()
+    await asBeforeTheLog(rook)
+    const again = await messenger(network, 'rook', { clock, store: rook.store })
+    await flush(400)
+    const inc = await oldIncarnation(fakeCrypto, id)
+    expect(again.messenger.friend(id)?.inc).toBe(inc)
+    const adds = ((await again.store.get('shared-log')) as SharedEntry[])
+      .map(readOp)
+      .filter((op) => op?.kind === 'add')
+    expect(adds).toEqual([{ kind: 'add', friend: id, inc, name: 'Mika' }])
+  })
+
+  it('shows friends each device made before the shared log on the other', async () => {
+    const network = createMemoryNetwork()
+    const clock = fakeClock(NOON)
+    const lighthouse = testLighthouse(clock)
+    const laptop = await messenger(network, 'rook', { clock, lighthouse })
+    await laptop.messenger.setProfile({ handle: 'Rook', status: 'online', message: '' })
+    const { device: phone } = await linkDevice(network, laptop, 'rook-phone', clock, lighthouse)
+    await flush(400)
+    // Mika on the laptop, Sam on the phone, each while the other was away.
+    await away(phone)
+    const mika = await messenger(network, 'mika', { clock, lighthouse })
+    await pairWith(laptop, mika)
+    await away(laptop)
+    const phoneNet = createMemoryNetwork()
+    const phoneAgain = await messenger(phoneNet, 'rook-phone', {
+      clock,
+      lighthouse,
+      store: phone.store,
+    })
+    const sam = await messenger(phoneNet, 'sam', { clock, lighthouse })
+    await pairWith(phoneAgain, sam)
+    await away(phoneAgain)
+    await away(sam)
+    // Both kept them as a Pigeon from before the shared log did.
+    await asBeforeTheLog(laptop)
+    await asBeforeTheLog(phoneAgain)
+    const pc = await messenger(createMemoryNetwork(), 'rook', {
+      clock,
+      lighthouse,
+      store: laptop.store,
+    })
+    const ph = await messenger(createMemoryNetwork(), 'rook-phone', {
+      clock,
+      lighthouse,
+      store: phone.store,
+    })
+    await flush(400)
+    await byMail([pc, ph], clock, 4)
+    // pairWith calls whoever is asked Mika: told apart by id.
+    const ids = (side: Side) =>
+      side.messenger
+        .friends()
+        .map((friend) => friend.id)
+        .sort()
+    const both = [mika.messenger.self, sam.messenger.self].sort()
+    expect(ids(pc)).toEqual(both)
+    expect(ids(ph)).toEqual(both)
   })
 })
