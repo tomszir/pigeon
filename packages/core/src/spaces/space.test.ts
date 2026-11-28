@@ -325,13 +325,16 @@ describe('a group space', () => {
     const inc = added.entry.inc
     const tombs = await Promise.all([
       // Naming the owner, by someone who is neither the owner nor the member, or from a device
-      // that was never on the signer's list: each counts for nothing, so none is kept.
+      // not on the signer's list: each counts for nothing. The last is only held pending, in
+      // case that device's log is newer than this one (#322).
       signSpaceTomb(owner, space, { member: owner.id, inc, by: owner.id, upto: {} }, 23),
       signSpaceTomb(ben, space, { member: ann.id, inc, by: ben.id, upto: {} }, 23),
       signSpaceTomb(mallory, space, { member: ann.id, inc, by: owner.id, upto: {} }, 23),
     ])
     expect(tombs.slice(0, 2)).toEqual([undefined, undefined])
-    expect(await mergeSpace(crypto, held, { tombs }, logs)).toBe(held)
+    const merged = await mergeSpace(crypto, held, { tombs }, logs)
+    expect(merged.tombs).toBe(held.tombs)
+    expect(merged.pending?.tombs).toEqual([tombs[2]])
   })
 
   it("counts a removed device's tombs only from before its removal", async () => {

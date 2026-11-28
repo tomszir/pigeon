@@ -21,7 +21,7 @@ import type { PeerId } from '../identity/identity.ts'
 import type { LighthouseAddress } from '../lighthouse/address.ts'
 import { bindSealingKey, type SealingKey } from '../mail/mail.ts'
 import { fakeCrypto, fakeSealCrypto, fakeSigner } from '../testing/testing.ts'
-import { type LighthouseStatement, signLighthouses } from './lighthouses.ts'
+import { type LighthouseStatement, signLighthouses as signStatement } from './lighthouses.ts'
 import {
   appendSpaceEntry,
   mergeSpace,
@@ -99,35 +99,60 @@ type Op =
 const DEVICES = 8
 const MEMBERS = 3
 const op: fc.Arbitrary<Op> = fc.oneof(
-  fc.record({ kind: fc.constant('add' as const), member: fc.nat(MEMBERS - 1) }),
-  fc.constant({ kind: 'rekey' as const }),
-  fc.constant({ kind: 'name' as const }),
-  fc.record({
-    kind: fc.constant('remove' as const),
-    member: fc.nat(MEMBERS - 1),
-    device: fc.nat(1),
-  }),
-  fc.record({
-    kind: fc.constant('leave' as const),
-    member: fc.nat(MEMBERS - 1),
-    device: fc.nat(2),
-  }),
-  fc.constant({ kind: 'link' as const }),
-  fc.record({ kind: fc.constant('statement' as const), device: fc.nat(DEVICES - 1) }),
-  fc.record({
-    kind: fc.constant('send' as const),
-    device: fc.nat(DEVICES - 1),
-    drops: fc.array(fc.boolean(), { minLength: DEVICES, maxLength: DEVICES }),
-    alter: fc.nat(7),
-    withhold: fc.array(fc.boolean(), { minLength: 6, maxLength: 6 }),
-  }),
-  fc.record({
-    kind: fc.constant('fetch' as const),
-    device: fc.nat(DEVICES - 1),
-    order: fc.array(fc.nat(20), { maxLength: 6 }),
-  }),
-  fc.record({ kind: fc.constant('stale' as const), device: fc.nat(DEVICES - 1), pick: fc.nat(30) }),
-  fc.constant({ kind: 'card' as const }),
+  {
+    weight: 3,
+    arbitrary: fc.record({ kind: fc.constant('add' as const), member: fc.nat(MEMBERS - 1) }),
+  },
+  { weight: 1, arbitrary: fc.constant({ kind: 'rekey' as const }) },
+  { weight: 1, arbitrary: fc.constant({ kind: 'name' as const }) },
+  {
+    weight: 2,
+    arbitrary: fc.record({
+      kind: fc.constant('remove' as const),
+      member: fc.nat(MEMBERS - 1),
+      device: fc.nat(1),
+    }),
+  },
+  {
+    weight: 2,
+    arbitrary: fc.record({
+      kind: fc.constant('leave' as const),
+      member: fc.nat(MEMBERS - 1),
+      device: fc.nat(2),
+    }),
+  },
+  { weight: 1, arbitrary: fc.constant({ kind: 'link' as const }) },
+  {
+    weight: 1,
+    arbitrary: fc.record({ kind: fc.constant('statement' as const), device: fc.nat(DEVICES - 1) }),
+  },
+  {
+    weight: 5,
+    arbitrary: fc.record({
+      kind: fc.constant('send' as const),
+      device: fc.nat(DEVICES - 1),
+      drops: fc.array(fc.boolean(), { minLength: DEVICES, maxLength: DEVICES }),
+      alter: fc.nat(7),
+      withhold: fc.array(fc.boolean(), { minLength: 6, maxLength: 6 }),
+    }),
+  },
+  {
+    weight: 5,
+    arbitrary: fc.record({
+      kind: fc.constant('fetch' as const),
+      device: fc.nat(DEVICES - 1),
+      order: fc.array(fc.nat(20), { maxLength: 6 }),
+    }),
+  },
+  {
+    weight: 1,
+    arbitrary: fc.record({
+      kind: fc.constant('stale' as const),
+      device: fc.nat(DEVICES - 1),
+      pick: fc.nat(30),
+    }),
+  },
+  { weight: 1, arbitrary: fc.constant({ kind: 'card' as const }) },
 )
 
 /** Everything an honest signer signed: what a device may hold, and nothing else. */
@@ -141,6 +166,12 @@ interface Genuine {
 }
 
 const spell = (value: unknown) => canonicalJson(value as Json)
+const signLighthouses = async (
+  signer: Signer,
+  identity: PeerId,
+  list: readonly LighthouseAddress[],
+  changedAt: number,
+) => (await signStatement(signer, identity, list, changedAt)) as LighthouseStatement
 const address = (n: number): LighthouseAddress => ({
   id: fakeSigner(`lighthouse ${n}`).id,
   name: `Lighthouse ${n}`,
@@ -268,7 +299,7 @@ async function play(ops: readonly Op[]) {
   phone.held = await takeSpaceCard(
     crypto,
     undefined,
-    spaceCard(writer.held as SpaceHeld, ownerId) as Json,
+    (await spaceCard(crypto, writer.held as SpaceHeld, ownerId)) as Json,
     ownerId,
     now,
   )
@@ -280,14 +311,14 @@ async function play(ops: readonly Op[]) {
   const liveInc = async (device: Device, member: PeerId) =>
     (await viewOf(device))?.members.get(member)?.incs[0]
 
-  const write = async (change: SpaceWrite) => {
+  const write = async (what: SpaceWrite) => {
     const held = writer.held as SpaceHeld
     const result = await appendSpaceEntry(
       crypto,
       held.space,
       held.logs,
       writer.signer,
-      change,
+      what,
       tick(),
     )
     if (!result.ok) return false
@@ -443,7 +474,7 @@ async function play(ops: readonly Op[]) {
     let count = 0
     for (const planned of letters) {
       for (const [id, peer] of planned.peers) device.peers.set(id, peer)
-      const body = structuredClone(planned.body) as Record<string, unknown>
+      const body = JSON.parse(JSON.stringify(planned.body)) as Record<string, unknown>
       if (device === relay) {
         if (how.withhold !== undefined) withhold(body, how.withhold)
         await alter(body, how.alter ?? 0)
@@ -526,14 +557,14 @@ async function play(ops: readonly Op[]) {
       case 'add': {
         const member = memberIds[step.member] as PeerId
         if ((await liveInc(writer, member)) !== undefined) break
+        const inc = base32Encode((await crypto.sha256(utf8Encode(`inc ${now}`))).subarray(0, 16))
+        if (!(await write({ kind: 'add', member, inc, name: `Member ${step.member}` }))) break
+        welcome.add(member)
         // The owner adds only friends, so their writer holds the member's device log.
         await change(
           writer,
           await mergeSpaceLog(crypto, writer.held as SpaceHeld, logs.get(member) as DeviceLog),
         )
-        const inc = base32Encode((await crypto.sha256(utf8Encode(`inc ${now}`))).subarray(0, 16))
-        if (await write({ kind: 'add', member, inc, name: `Member ${step.member}` }))
-          welcome.add(member)
         break
       }
       case 'rekey': {
@@ -581,7 +612,7 @@ async function play(ops: readonly Op[]) {
           if (own.held !== undefined)
             await change(own, await mergeSpaceLog(crypto, own.held, added.log))
         if (ann.held !== undefined) {
-          const card = spaceCard(ann.held, annId)
+          const card = await spaceCard(crypto, ann.held, annId)
           if (card !== undefined) tablet.cards.push(card)
         }
         break
@@ -635,7 +666,7 @@ async function play(ops: readonly Op[]) {
     if (linked) {
       const ann = byId(annId)
       if (tablet.held === undefined && ann.held !== undefined) {
-        const card = spaceCard(ann.held, annId)
+        const card = await spaceCard(crypto, ann.held, annId)
         if (card !== undefined) tablet.cards.push(card)
       }
       await takeCards()
@@ -659,7 +690,7 @@ const chainOf = (view: SpaceView) => view.chain.map((entry) => sigKey(entry.sig)
 describe('mail:space between member devices', () => {
   it('converges on what the writer holds, and takes nothing altered', async () => {
     await fc.assert(
-      fc.asyncProperty(fc.array(op, { minLength: 4, maxLength: 40 }), async (ops) => {
+      fc.asyncProperty(fc.array(op, { minLength: 4, maxLength: 60 }), async (ops) => {
         const world = await play(ops)
         const { writer, relay, tablet } = world
         const final = (await world.viewOf(writer)) as SpaceView
@@ -712,7 +743,7 @@ describe('mail:space between member devices', () => {
           expect(sealingGen(final, held, member, known)).toBe(newest)
         }
       }),
-      { numRuns: 60 },
+      { numRuns: 80 },
     )
   }, 120_000)
 })
