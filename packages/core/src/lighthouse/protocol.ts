@@ -8,6 +8,7 @@ import {
   base32DecodeExact,
   base32Encode,
   base64Decode,
+  base64UrlDecode,
   utf8Decode,
   utf8Encode,
 } from '../encoding/bytes.ts'
@@ -42,6 +43,20 @@ export const MAX_WAIT_SECONDS = 600
  */
 export const KEEPALIVE = 'ping'
 export const KEEPALIVE_ANSWER = 'pong'
+/** The most a `bell` on a put may hold, before base64 (ADR-0068). */
+export const MAX_BELL_BYTES: number = 3 * 1024
+/** Tag prints one `push-add` may name: 16 days of a few dozen tags. */
+export const MAX_PUSH_TAGS = 512
+/** VAPID tokens one `push-add` carries at most: one a day for 14 days. */
+export const MAX_PUSH_TOKENS = 14
+/** The longest a push registration may ask to last, in seconds: 14 days. */
+export const MAX_PUSH_SECONDS: number = 14 * 24 * 60 * 60
+/** The longest push endpoint taken, in characters. */
+export const MAX_PUSH_ENDPOINT = 1024
+/** The longest VAPID token taken, in characters. */
+export const MAX_PUSH_TOKEN = 1024
+/** Characters of a tag a push registration names: the 60-bit print a wait keeps. */
+export const PUSH_PRINT = 12
 
 export interface LighthouseSoftware {
   readonly name: string
@@ -72,6 +87,12 @@ export type LighthouseRequest =
        * `list-claimed` lists apart from the rest. Ordinary puts under the tag are untouched.
        */
       readonly claim?: string
+      /**
+       * A sealed `mail:bell` (ADR-0068), base64, at most MAX_BELL_BYTES: relayed as the push
+       * payload to subscriptions registered under the tag, when the put stores a new blob. Not
+       * part of the blob or its id, and never stored.
+       */
+      readonly bell?: string
     }
   | { readonly type: 'list'; readonly tags: readonly string[]; readonly cursor: number }
   /** Like `list`, but only claimed blobs. A Lighthouse that predates claims calls it malformed. */
@@ -89,6 +110,30 @@ export type LighthouseRequest =
       readonly cursor: number
       readonly seconds: number
     }
+  /**
+   * Registers a Web Push subscription (ADR-0068): a put under one of `tags` that stores a new
+   * blob and carries a bell pushes it to `endpoint`. Answered `pushed { until }`. A Lighthouse
+   * that predates push, or has it off, calls it malformed.
+   */
+  | {
+      readonly type: 'push-add'
+      /** The browser's push endpoint: an https URL at a push service. */
+      readonly endpoint: string
+      /** The browser's keys, base64url: a 65-byte P-256 point and a 16-byte secret. */
+      readonly keys: { readonly p256dh: string; readonly auth: string }
+      /**
+       * The device's push key, base64url (a 65-byte P-256 point), and up to 14 ES256 JWTs it
+       * signed for the endpoint's origin, each `exp` a day after the last.
+       */
+      readonly vapid: { readonly key: string; readonly tokens: readonly string[] }
+      /** Tag prints (each tag's first 12 characters), distinct. */
+      readonly tags: readonly string[]
+      readonly seconds: number
+      /** SHA-256 of a random value, base32: whoever holds the value can `push-drop` it. */
+      readonly drop: string
+    }
+  /** Removes the subscription whose drop hash is SHA-256 of `key`. */
+  | { readonly type: 'push-drop'; readonly key: string }
 
 export type LighthouseError =
   /** This Lighthouse doesn't speak the client's protocol. */
@@ -140,6 +185,8 @@ export type LighthouseReply =
   | { readonly type: 'dropped'; readonly id: string; readonly remaining: number }
   /** A wait's one answer: `mail` when something came for it, `lease` when it ended without. */
   | { readonly type: 'waited'; readonly why: 'mail' | 'lease' }
+  /** A push registration's answer: held until `until` (ms); 0 once `push-drop` removed it. */
+  | { readonly type: 'pushed'; readonly until: number }
   | {
       readonly type: 'error'
       readonly error: LighthouseError
@@ -186,6 +233,33 @@ function blobSize(value: unknown): number | undefined {
   return bytes.ok && bytes.value.length <= MAX_BLOB_BYTES ? bytes.value.length : undefined
 }
 
+/** The size a bell decodes to, or undefined when it isn't base64 or is too big. */
+function bellSize(value: unknown): number | undefined {
+  if (typeof value !== 'string' || value.length > Math.ceil(MAX_BELL_BYTES / 3) * 4) return
+  const bytes = base64Decode(value)
+  return bytes.ok && bytes.value.length <= MAX_BELL_BYTES ? bytes.value.length : undefined
+}
+
+/** The bytes of a base64url value of exactly `length` bytes, in its one spelling. */
+const urlBytes = (value: unknown, length: number): Uint8Array | undefined => {
+  if (typeof value !== 'string' || value.length > 128) return undefined
+  const bytes = base64UrlDecode(value)
+  return bytes.ok && bytes.value.length === length ? bytes.value : undefined
+}
+/**
+ * An uncompressed P-256 point's shape: 65 bytes starting 0x04. Whether it's on the curve is the
+ * Lighthouse's to check.
+ */
+const isPoint = (value: unknown): boolean => urlBytes(value, 65)?.[0] === 0x04
+const hasOnly = (f: Fields, keys: string) => Object.keys(f).sort().join() === keys
+/** Three base64url parts, as a JWT is written. */
+const isJwtShape = (value: unknown): boolean =>
+  typeof value === 'string' &&
+  value.length <= MAX_PUSH_TOKEN &&
+  /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(value)
+const isPrint = (value: unknown): boolean =>
+  typeof value === 'string' && new RegExp(`^[a-z2-7]{${PUSH_PRINT}}$`).test(value)
+
 function isListRequest(f: Fields): boolean {
   const tags = f['tags']
   return (
@@ -215,7 +289,8 @@ const REQUEST_CHECKS: Readonly<Record<LighthouseRequest['type'], (fields: Fields
       drops.length <= MAX_DROPS &&
       drops.every(isMailKey) &&
       new Set(drops).size === drops.length &&
-      (f['claim'] === undefined || isMailKey(f['claim']))
+      (f['claim'] === undefined || isMailKey(f['claim'])) &&
+      (f['bell'] === undefined || (bellSize(f['bell']) ?? 0) > 0)
     )
   },
   list: (f) => isListRequest(f),
@@ -237,6 +312,36 @@ const REQUEST_CHECKS: Readonly<Record<LighthouseRequest['type'], (fields: Fields
       seconds <= MAX_WAIT_SECONDS
     )
   },
+  'push-add': (f) => {
+    const { endpoint, keys, vapid, tags, seconds } = f
+    return (
+      hasOnly(f, 'drop,endpoint,keys,seconds,tags,type,vapid') &&
+      typeof endpoint === 'string' &&
+      endpoint.length <= MAX_PUSH_ENDPOINT &&
+      endpoint.startsWith('https://') &&
+      isObject(keys) &&
+      hasOnly(keys, 'auth,p256dh') &&
+      isPoint(keys['p256dh']) &&
+      urlBytes(keys['auth'], 16) !== undefined &&
+      isObject(vapid) &&
+      hasOnly(vapid, 'key,tokens') &&
+      isPoint(vapid['key']) &&
+      Array.isArray(vapid['tokens']) &&
+      vapid['tokens'].length > 0 &&
+      vapid['tokens'].length <= MAX_PUSH_TOKENS &&
+      vapid['tokens'].every(isJwtShape) &&
+      Array.isArray(tags) &&
+      tags.length > 0 &&
+      tags.length <= MAX_PUSH_TAGS &&
+      tags.every(isPrint) &&
+      new Set(tags).size === tags.length &&
+      isCount(seconds) &&
+      seconds >= 1 &&
+      seconds <= MAX_PUSH_SECONDS &&
+      isMailKey(f['drop'])
+    )
+  },
+  'push-drop': (f) => hasOnly(f, 'key,type') && isMailKey(f['key']),
 }
 
 const parse = (text: string): unknown => {
@@ -353,6 +458,7 @@ const REPLY_CHECKS: Readonly<Record<LighthouseReply['type'], (fields: Fields) =>
   // Nothing but why: an answer that says more is refused.
   waited: (f) =>
     (f['why'] === 'mail' || f['why'] === 'lease') && Object.keys(f).sort().join() === 'type,why',
+  pushed: (f) => isCount(f['until']) && hasOnly(f, 'type,until'),
   error: (f) =>
     typeof f['error'] === 'string' &&
     ERRORS.has(f['error']) &&

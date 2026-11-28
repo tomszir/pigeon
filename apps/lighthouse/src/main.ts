@@ -1,11 +1,12 @@
 // A Pigeon Lighthouse: node src/main.ts --config lighthouse.json
 // Holds sealed mail for anyone who uses it, says its address on start, and sweeps out expired
-// mail every hour.
+// mail and push subscriptions every hour.
 import { readFileSync } from 'node:fs'
 import { formatLighthouseAddress } from '@pigeon/core'
 import { createLighthouse } from '@pigeon/lighthouse'
 import { readConfig } from './config/config.ts'
 import { createNodeCrypto, loadSigner } from './platform/node-crypto.ts'
+import { createNodePushPlatform } from './platform/web-push.ts'
 import { startServer } from './server/server.ts'
 import { createSqliteStore } from './store/sqlite-store.ts'
 
@@ -36,6 +37,10 @@ const lighthouse = createLighthouse({
   },
   pass: config.pass,
   limits: config.limits,
+  push:
+    config.pushServices.length === 0
+      ? undefined
+      : { store: store.push, platform: createNodePushPlatform(), services: config.pushServices },
 })
 const address = formatLighthouseAddress({
   id: signer.id,

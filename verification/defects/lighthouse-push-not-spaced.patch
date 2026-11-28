@@ -1,0 +1,17 @@
+defect: a bell is pushed at once however soon after the last push
+test: apps/lighthouse src/server/push-conformance.test.ts
+expect: replies and pushes what the reference does
+
+diff --git i/packages/lighthouse/src/push/relay.ts w/packages/lighthouse/src/push/relay.ts
+index 34b61f3..3d6f2a4 100644
+--- i/packages/lighthouse/src/push/relay.ts
++++ w/packages/lighthouse/src/push/relay.ts
+@@ -170,7 +170,7 @@ export function createPushRelay(
+     if (pushedToday(push.endpoint, at) >= limits.pushesPerDay) return
+     const state = spacing.get(push.endpoint) ?? { last: -PUSH_SPACING_MS, busy: false }
+     spacing.set(push.endpoint, state)
+-    if (state.busy || at < state.last + PUSH_SPACING_MS) {
++    if (state.busy) {
+       state.pending = bell
+       return
+     }
