@@ -2,7 +2,7 @@
 
 Pigeon adds one narrow Rust crate, `packages/crypto-wasm`, built to WebAssembly with wasm-pack, for cryptographic protocols that have maintained, widely used Rust implementations and nothing comparable in JavaScript. Its first protocol is SPAKE2 from RustCrypto's `spake2` crate.
 
-- Status: accepted
+- Status: accepted; amended by [0066](0066-letters-and-groups-through-per-device-sessions.md): the crate also holds each device's Olm identity key, long-lived, pickled at rest under a non-extractable WebCrypto key
 - Date: 2026-11-26
 
 ## Context

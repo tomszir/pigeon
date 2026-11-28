@@ -2,7 +2,7 @@
 
 Every letter, to a friend or to a group, wraps its content key for each recipient device in a ratcheted session between that device and the sender's (Olm, from vodozemac), and a group message is fanned out per member and per device rather than sent under MLS or sender keys.
 
-- Status: proposed. It adds a dependency (vodozemac) and a long-lived key outside WebCrypto, so the maintainer accepts it
+- Status: accepted. Amends [0041](0041-a-rust-crypto-crate-built-to-webassembly.md): the Olm identity key is the one long-lived key outside WebCrypto
 - Date: 2026-11-28
 
 ## Context
@@ -39,7 +39,7 @@ Constraints:
 - **What it gives.** Forward secrecy along a chain. Receivers keep a chain at its earliest missing index so late mail still opens, which holds back forward secrecy by up to the mail's 30 days. Post-compromise security only at rotation.
 - **What it saves** is one encryption per message where C does one per recipient device, about 36. It saves no mail: Pigeon puts one blob per member anyway, at that member's Lighthouses. What counts against it is weaker forward secrecy and the rotation traffic.
 
-### C: per-device sessions everywhere, fanned out (recommended)
+### C: per-device sessions everywhere, fanned out (chosen)
 
 The issue named A and B. C is A's first half without MLS: the per-device sessions A and B both need, used for groups too. This is how Wire's Proteus did groups.
 
@@ -65,18 +65,24 @@ The issue named A and B. C is A's first half without MLS: the per-device session
 | **ts-mls** 1.6.4 (TypeScript)                         | MLS, RFC 9420                                                                      | MIT           | Runs in the browser on WebCrypto. Its only dependency is `@hpke/core`, pinned at 1.9.0 (Pigeon has 1.10.1, so two copies)                | No audit, as its README says. 690 KB unpacked. Private keys as raw bytes in JavaScript memory. Same sequencer and fork rule as OpenMLS                                                                                                                                       |
 | **libsignal** (`@signalapp/libsignal-client` 0.108.7) | PQXDH, double ratchet, sender keys                                                 | AGPL-3.0-only | None supported. The npm package loads a native Node module (`node-gyp-build`). Third-party WebAssembly ports exist, unsupported          | Shipping it would put the deployed web app under the AGPL, which Pigeon (MIT) would have to adopt. Not usable as is                                                                                                                                                          |
 
-## Decision (proposed)
+## Decision
 
 - **Option C**, with **vodozemac's Olm** in `packages/crypto-wasm`, behind a `@pigeon/core` interface (`Ratchet`) as SPAKE2 is behind `Pake`.
+- **vodozemac is an approved dependency.** It goes in the crate's `Cargo.toml`, pinned exactly, as `spake2` and `argon2` are, and is built in 0.10.0. Check its RustSec advisories when pinning.
+- **The exception to 0041.** The Olm identity key is long-lived and lives outside WebCrypto, which the maintainer allowed.
+  - In use, it sits in the crate's WebAssembly memory.
+  - At rest, it is a vodozemac pickle in IndexedDB, encrypted under a non-extractable WebCrypto AES-GCM key held by this device alone.
+  - It never leaves the device, as Never copied below says.
+  - Every other long-lived key (identity, device, sealing) stays non-extractable in WebCrypto.
 - **Megolm is not used.** It stays available in the same crate if groups ever grow past what fan-out carries.
 - **Build order.**
   - 0.9.0 builds groups on today's HPKE wraps, fanned out as C has it. Group letters have no forward secrecy yet, and the threat model says so.
   - 0.10.0 changes every wrap to carry an Olm message, for 1:1 and group letters and for chats your own devices send each other, in one change.
   - The group design doesn't change between them: only what a wrap seals does.
-- **The membership log** (who is in a group, who may change it) belongs to the shared-spaces record that follows. This record asks three things of it:
+- **For the shared-spaces record.** The membership log (who is in a group, who may change it) belongs to the shared-spaces record that follows. That record must settle three things this one leaves open:
   - It is single-writer or merges as a set, so it never needs ordering.
   - It gives every member device each member's device log and key bundle.
-  - It names a sealed letter kind between members who aren't friends, for one-time key batches (below).
+  - **Open item:** a sealed letter kind, and its tags, for one-time key batches between members who aren't friends. Friends already have pair tags. Members who only share a group have none (below).
 - **Only member changes wait on the owner.** A device add or removal waits only on that member's own list writer, as today.
 
 ### Model
@@ -172,7 +178,7 @@ The issue named A and B. C is A's first half without MLS: the per-device session
   - It still sees the same tags, sizes and timing.
 - **Cost of the crypto.** About 36 Olm encryptions per group letter and one stored session update each, against one MLS or Megolm encryption. Small at 12.
 - **Cost of the crate.** The crate grows by about 220 KB of wasm (76 KB gzipped), loaded the first time a letter is sealed or opened.
-- **One new kind of key** lives outside WebCrypto: the Olm identity key, for the device's life. That is an exception to the "short-lived only" rule in [0041](0041-a-rust-crypto-crate-built-to-webassembly.md), which accepting this record grants.
+- **One new kind of key** lives outside WebCrypto: the Olm identity key, until the device loses its Olm state. That is the exception to the "short-lived only" rule in [0041](0041-a-rust-crypto-crate-built-to-webassembly.md) stated under Decision.
   - It can't sign for the device, so losing it can't forge a friend.
   - Whoever reads the page's memory can already use the device's keys.
 - **Not post-quantum.** Olm has no PQXDH. A hybrid needs a new decision, as [0050](0050-mail-sealed-with-hpke.md) says.
