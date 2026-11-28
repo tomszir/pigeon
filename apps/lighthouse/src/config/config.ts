@@ -4,7 +4,7 @@
 import { readFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { MAX_LIGHTHOUSE_NAME_LENGTH } from '@pigeon/core'
-import { DEFAULT_LIMITS, type Limits } from '@pigeon/lighthouse'
+import { DEFAULT_LIMITS, DEFAULT_PUSH_SERVICES, type Limits } from '@pigeon/lighthouse'
 
 export interface LighthouseConfig {
   /** Its name, shown beside its fingerprint. */
@@ -25,6 +25,11 @@ export interface LighthouseConfig {
    */
   readonly trustForwardedFor: boolean
   readonly limits: Limits
+  /**
+   * The push services it relays bells to (ADR-0068): host names, `*.` for any host under a
+   * domain. Empty turns push off.
+   */
+  readonly pushServices: readonly string[]
 }
 
 type Fields = Record<string, unknown>
@@ -60,6 +65,15 @@ export function parseConfig(json: string, base: string): LighthouseConfig {
   const pass = f['pass']
   if (pass !== undefined && (typeof pass !== 'string' || pass === ''))
     throw new Error('config: "pass" must be text')
+  const pushServices = f['pushServices'] ?? DEFAULT_PUSH_SERVICES
+  if (
+    !Array.isArray(pushServices) ||
+    !pushServices.every(
+      (service) =>
+        typeof service === 'string' && /^(\*\.)?[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(service),
+    )
+  )
+    throw new Error('config: "pushServices" must be a list of host names')
   return {
     name,
     url,
@@ -69,6 +83,7 @@ export function parseConfig(json: string, base: string): LighthouseConfig {
     database: resolve(base, text(f, 'database', 'lighthouse.sqlite')),
     pass: pass as string | undefined,
     trustForwardedFor: f['trustForwardedFor'] === true,
+    pushServices: pushServices as string[],
     // Each limit as given, or its default: every one is a whole number.
     limits: Object.fromEntries(
       Object.entries(DEFAULT_LIMITS).map(([key, fallback]) => [key, count(limits, key, fallback)]),

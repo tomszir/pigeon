@@ -6,7 +6,8 @@
     ".": "./src/index.ts",
     "./testing": "./src/store/store-contract.ts",
     "./wait-traces": "./src/testing/wait-traces.ts",
-    "./wait-conformance": "./src/testing/wait-conformance.ts"
+    "./wait-conformance": "./src/testing/wait-conformance.ts",
+    "./push-conformance": "./src/testing/push-conformance.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit -p .",

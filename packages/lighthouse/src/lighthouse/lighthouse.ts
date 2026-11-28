@@ -31,6 +31,7 @@ import {
   type Limits,
   wideRange,
 } from '../limits/limits.ts'
+import { createPushRelay, type PushOptions, type PushRelay } from '../push/relay.ts'
 import type { MailStore } from '../store/store.ts'
 import { createWaitIndex, PRINT, printOf, type Scope, type Wait, type Waiter } from './waits.ts'
 
@@ -62,6 +63,11 @@ export interface LighthouseOptions {
    * up, and never past a put whose wakes are still being sent.
    */
   readonly onWoken?: ((seq: number) => void) | undefined
+  /**
+   * Push subscriptions and the bells relayed to them (ADR-0068). Without it, push is off: a
+   * `push-add` or `push-drop` is malformed, and bells on puts are ignored.
+   */
+  readonly push?: PushOptions | undefined
 }
 
 /** What a runner gives a connection, for what the Lighthouse says to it outside a reply. */
@@ -117,8 +123,10 @@ export interface Lighthouse {
    * what it saved, its wait included.
    */
   connect(address: string, saved?: SavedConnection, hooks?: ConnectionHooks): LighthouseConnection
-  /** Deletes expired mail; the runner calls it now and then. */
+  /** Deletes expired mail and ended push subscriptions; the runner calls it now and then. */
   sweep(): Promise<number>
+  /** Sends the bells kept for push subscriptions whose spacing has passed; Node calls it every second. */
+  pushes(): Promise<void>
   /**
    * Answers `lease` to every wait whose lease has passed. Node calls it on a timer; the Worker,
    * which has none, whenever something wakes it, after `catchUp`.
@@ -178,6 +186,16 @@ export function createLighthouse(options: LighthouseOptions): Lighthouse {
     idleMs: limits.idleSeconds * 1000,
   })
   const defer = options.defer ?? soon
+  const relay: PushRelay | undefined =
+    options.push === undefined
+      ? undefined
+      : createPushRelay({
+          ...options.push,
+          crypto,
+          limits,
+          now,
+          allowAdd: (range, at) => counter.allowPushAdd(range, at),
+        })
   /** Puts between storing a blob and knowing its seq, and the seqs whose wakes are being sent. */
   let storing = 0
   const waking = new Set<number>()
@@ -321,6 +339,11 @@ export function createLighthouse(options: LighthouseOptions): Lighthouse {
       refund()
       return error('taken')
     }
+    if (outcome === 'stored' && relay !== undefined && request.bell !== undefined) {
+      // Its bell is pushed once its reply has gone, so no push service can hold it up.
+      const bell = base64Decode(request.bell)
+      if (bell.ok) afterwards(() => relay.rang(request.tag, bell.value))
+    }
     if (outcome === 'stored') {
       // The waits it's news to hear once its reply has gone, so signing theirs can't hold it up.
       const seq = (await store.get(id, at))?.seq
@@ -391,6 +414,10 @@ export function createLighthouse(options: LighthouseOptions): Lighthouse {
         if (outcome.kind === 'wrong') return error('wrong-drop')
         return { type: 'dropped', id: request.id, remaining: outcome.remaining }
       }
+      case 'push-add':
+        return relay === undefined ? error('malformed') : relay.add(request, range, at)
+      case 'push-drop':
+        return relay === undefined ? error('malformed') : relay.drop(request)
     }
   }
 
@@ -500,7 +527,11 @@ export function createLighthouse(options: LighthouseOptions): Lighthouse {
         },
       }
     },
-    sweep: () => store.expire(now()),
+    async sweep() {
+      const gone = await store.expire(now())
+      return gone + (relay === undefined ? 0 : await relay.sweep())
+    },
+    pushes: async () => relay?.tick(),
     async expireWaits() {
       for (const waiter of waits.ended(now())) {
         const ended = waits.take(waiter)

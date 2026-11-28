@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { base32Encode, base64Encode } from '../encoding/bytes.ts'
+import { base32Encode, base64Encode, base64UrlEncode } from '../encoding/bytes.ts'
 import { fakeCrypto, fakeSigner } from '../testing/testing.ts'
 import {
   formatLighthouseAddress,
@@ -11,7 +11,11 @@ import {
   frameHash,
   frameReq,
   LIGHTHOUSE_PROTOCOL,
+  MAX_BELL_BYTES,
   MAX_BLOB_BYTES,
+  MAX_PUSH_SECONDS,
+  MAX_PUSH_TAGS,
+  MAX_PUSH_TOKENS,
   MAX_WAIT_SECONDS,
   MAX_WAIT_TAGS,
   mailBlobId,
@@ -136,6 +140,87 @@ describe('a wait', () => {
         false,
       )
     }
+  })
+})
+
+describe('push', () => {
+  const point = base64UrlEncode(new Uint8Array([4, ...new Uint8Array(64).fill(7)]))
+  const token = 'eyJhbGciOiJFUzI1NiJ9.eyJleHAiOjF9.c2ln'
+  const prints = (n: number) =>
+    Array.from({ length: n }, (_, i) =>
+      base32Encode(new Uint8Array([i >> 8, i & 255, 0, 0, 0, 0, 0, 0])).slice(0, 12),
+    )
+  const add = (fields: Record<string, unknown> = {}) => ({
+    type: 'push-add',
+    endpoint: 'https://fcm.googleapis.com/fcm/send/abc',
+    keys: { p256dh: point, auth: base64UrlEncode(new Uint8Array(16)) },
+    vapid: { key: point, tokens: Array(MAX_PUSH_TOKENS).fill(token) },
+    tags: prints(3),
+    seconds: MAX_PUSH_SECONDS,
+    drop: key(4),
+    ...fields,
+  })
+  const takes = (request: Record<string, unknown>) =>
+    parseRequest(JSON.stringify({ req: 2, request })).ok
+
+  it('takes a push-add, a push-drop, and a bell on a put', () => {
+    expect(takes(add())).toBe(true)
+    expect(takes(add({ tags: prints(MAX_PUSH_TAGS) }))).toBe(true)
+    expect(takes({ type: 'push-drop', key: key(5) })).toBe(true)
+    const put = {
+      type: 'put',
+      tag: key(1),
+      blob: base64Encode(new Uint8Array([1])),
+      expires: 9,
+      drops: [key(2)],
+    }
+    expect(takes({ ...put, bell: base64Encode(new Uint8Array(MAX_BELL_BYTES)) })).toBe(true)
+    expect(takes({ ...put, bell: base64Encode(new Uint8Array(MAX_BELL_BYTES + 1)) })).toBe(false)
+    expect(takes({ ...put, bell: '' })).toBe(false)
+  })
+
+  it('refuses a push-add off its shape', () => {
+    const urlKey = (bytes: Uint8Array) => base64UrlEncode(bytes)
+    for (const fields of [
+      { endpoint: 'http://fcm.googleapis.com/x' },
+      { endpoint: `https://a.example/${'x'.repeat(1024)}` },
+      { keys: { p256dh: point } },
+      { keys: { p256dh: point, auth: urlKey(new Uint8Array(15)) } },
+      { keys: { p256dh: urlKey(new Uint8Array(65)), auth: urlKey(new Uint8Array(16)) } },
+      // One spelling: padding, or standard base64's alphabet, is refused.
+      { keys: { p256dh: `${point}=`, auth: urlKey(new Uint8Array(16)) } },
+      { keys: { p256dh: point, auth: base64Encode(new Uint8Array(16)) } },
+      { keys: { p256dh: point, auth: urlKey(new Uint8Array(16)), extra: 1 } },
+      { vapid: { key: point, tokens: [] } },
+      { vapid: { key: point, tokens: Array(MAX_PUSH_TOKENS + 1).fill(token) } },
+      { vapid: { key: point, tokens: ['not.a jwt.x'] } },
+      { tags: [] },
+      { tags: prints(MAX_PUSH_TAGS + 1) },
+      { tags: [...prints(1), ...prints(1)] },
+      { tags: [key(1)] },
+      { tags: ['AAAAAAAAAAAA'] },
+      { seconds: 0 },
+      { seconds: MAX_PUSH_SECONDS + 1 },
+      { drop: 'x' },
+      { extra: true },
+    ])
+      expect(takes(add(fields)), JSON.stringify(fields)).toBe(false)
+    expect(takes({ type: 'push-drop', key: key(5), extra: 1 })).toBe(false)
+  })
+
+  it('is answered by a pushed that says only until', async () => {
+    const sent = encodeRequest({ req: 2, request: { type: 'push-drop', key: key(5) } })
+    const to = { req: 2, nonce: key(9), request: await frameHash(fakeCrypto, sent) }
+    const ok = await sealReply(lighthouse, 1, to, { type: 'pushed', until: 5 })
+    expect((await openReply(fakeCrypto, lighthouse.id, ok, { nonce: key(9), sent })).ok).toBe(true)
+    const more = await sealReply(lighthouse, 1, to, {
+      type: 'pushed',
+      until: 5,
+      endpoint: 'x',
+    } as never)
+    expect((await openReply(fakeCrypto, lighthouse.id, more, { nonce: key(9), sent })).ok).toBe(
+      false,
+    )
   })
 })
 

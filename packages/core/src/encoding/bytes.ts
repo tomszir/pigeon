@@ -196,3 +196,18 @@ export function base64Decode(text: string): Result<Uint8Array, 'malformed'> {
   }
   return ok(out)
 }
+
+/**
+ * Unpadded base64url (RFC 4648 §5), as Web Push and JWTs spell bytes. Decoding takes one
+ * spelling per value: no padding, no other alphabet, and unused bits zero.
+ */
+export function base64UrlEncode(bytes: Uint8Array): string {
+  return base64Encode(bytes).replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_')
+}
+
+export function base64UrlDecode(text: string): Result<Uint8Array, 'malformed'> {
+  if (!/^[A-Za-z0-9_-]*$/.test(text) || text.length % 4 === 1) return err('malformed')
+  const padded =
+    text.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (text.length % 4)) % 4)
+  return base64Decode(padded)
+}

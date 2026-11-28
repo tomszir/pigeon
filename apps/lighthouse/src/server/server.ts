@@ -146,7 +146,11 @@ export function startServer(options: ServerOptions): Promise<RunningServer> {
     now: Date.now,
   })
   // Leases that ended are answered, and connections gone quiet closed, within a second.
-  const ticker = setInterval(() => void connections.tick().catch(() => undefined), 1000)
+  // Bells kept for a push subscription's spacing go once it has passed, within a second too.
+  const ticker = setInterval(() => {
+    void connections.tick().catch(() => undefined)
+    void options.lighthouse.pushes().catch(() => undefined)
+  }, 1000)
   ticker.unref()
 
   sockets.on('connection', (socket, request) => {

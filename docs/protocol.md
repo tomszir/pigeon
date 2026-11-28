@@ -884,6 +884,8 @@ Chats and guestbooks are signed append-only logs.
 | `get`          | one blob                                                                         |
 | `drop`         | removes a blob                                                                   |
 | `wait`         | `{ tags, cursor, seconds }`: 1 to 128 distinct tags, a lease of 1 to 600 seconds |
+| `push-add`     | registers a push subscription (see Push at a Lighthouse)                         |
+| `push-drop`    | `{ key }`: removes the subscription whose drop hash is SHA-256 of `key`          |
 
 - `wait` is answered once by `waited { why }`, signed like every reply over the connection's nonce and the hash of the wait's frame:
   - `mail`: a blob is put under one of its tags past its cursor by another connection, or one is already there
@@ -893,6 +895,35 @@ Chats and guestbooks are signed append-only logs.
 - A put's reply and success never depend on waits, and go before any wait it wakes is answered.
 - A put never wakes its own connection, or a wait whose lease has passed.
 - The text frame `ping` is a keepalive answered `pong`, neither signed nor a request. A connection that keeps sending it isn't closed as idle.
+
+### Push at a Lighthouse
+
+A device that turned push on registers a Web Push subscription at up to two of its own Lighthouses, and a put's `bell` is relayed to it ([ADR-0068](decisions/0068-notifications-while-pigeon-is-closed.md)). The device side comes with #312.
+
+- `push-add { endpoint, keys, vapid, tags, seconds, drop }`:
+
+| Field      | Shape                                                                                                                                                     |
+| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `endpoint` | the browser's endpoint, `https://` at a host on the Lighthouse's push services, no port or user, lowercase host, no dot segments, at most 1024 characters |
+| `keys`     | `{ p256dh, auth }` from the browser, unpadded base64url: a 65-byte P-256 point on the curve, and 16 bytes                                                 |
+| `vapid`    | `{ key, tokens }`: the device's push key (a 65-byte P-256 point, base64url) and 1 to 14 ES256 JWTs it signed                                              |
+| `tags`     | 1 to 512 distinct tag prints, each a tag's first 12 characters                                                                                            |
+| `seconds`  | 1 to 1,209,600 (14 days)                                                                                                                                  |
+| `drop`     | SHA-256 of a random 32-byte value, base32                                                                                                                 |
+
+- Each token is `{ typ: "JWT", alg: "ES256" }` over exactly `{ aud, exp, sub }`: `aud` the endpoint's origin, `sub` an `https:` or `mailto:` URL, no `iat`. The first `exp` is after now and at most a day and 5 minutes ahead, and each is exactly a day after the last. Every signature is checked against `key`.
+- Answered `pushed { until }`, the sooner of `seconds` from now and the last token's `exp`. Anything off its shape, at a push service not on the list, or with a token that doesn't check is `malformed`. Push off, or a Lighthouse from before push, is `malformed` too.
+- An endpoint already registered is replaced, tags and all, only with the same `drop`. Another `drop`, or a `drop` another live endpoint has, is `taken`. A device gives each Lighthouse its own drop value, since a Lighthouse holding the hash could otherwise replace the device's registration at another one.
+- `push-drop` answers `pushed { until: 0 }`, or `unknown`. Both requests count as reads.
+- A `put` may carry `bell`: at most 3 KB, standard base64, outside the blob and its id, never stored.
+- When a put stores a new blob with a bell, each live subscription whose prints hold the tag's first 12 characters is pushed the bell, after the put's reply:
+  - RFC 8291 (`aes128gcm`, one record of size 4096), padded so the body is 4,096 bytes
+  - `Authorization: vapid t=<token>, k=<key>` with the first token whose `exp` hasn't passed
+  - `TTL: 86400`, `Urgency: high`, `Topic: pigeon-mail`, never following a redirect, 10 seconds to answer
+  - a token whose `exp` is still more than a day off (a device clock ahead) isn't used yet: the bell waits for it
+- A retry of a blob held pushes nothing, nor does a put without a bell.
+- One push per subscription per 15 seconds. A bell that comes sooner waits, and a later one replaces it.
+- A subscription ends at `until`, on `push-drop`, on a 404 or 410, or after 5 failed pushes in a row (any other answer, a redirect or no answer). A push that goes through resets the count.
 
 ### Claims
 
