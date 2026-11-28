@@ -130,6 +130,7 @@ async function mikaAsked(
       },
       friendRecipient: async () => undefined,
       changed: () => undefined,
+      isOwnOther: () => false,
       friendLogHeard: async () => undefined,
       stopped: () => false,
     }),

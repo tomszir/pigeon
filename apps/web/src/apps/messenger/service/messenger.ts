@@ -255,6 +255,13 @@ export interface MessengerInvites {
   cancelInviteLink: (secret: string) => Promise<void>
   approveRequest: (secret: string, identity: PeerId) => Promise<boolean>
   declineRequest: (secret: string, identity: PeerId) => Promise<void>
+  decideElsewhere: (
+    secret: string,
+    identity: PeerId,
+    at: number,
+    kind: 'approve' | 'decline',
+  ) => Promise<boolean>
+  decisionOn: (id: string, identity: PeerId, at: number) => 'approve' | 'decline' | undefined
   /** Looks up someone's invite link at the Lighthouses. */
   openInviteLink: (text: string) => Promise<OpenedLink>
   /** Asks to be friends through a link opened with `openInviteLink`. */

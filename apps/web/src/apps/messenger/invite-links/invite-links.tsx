@@ -1,6 +1,9 @@
 // Invite links: make one that lasts a while and lets in a few people, and see who asked through
 // each. Links wait at your Lighthouses, so friends can use them while you're offline; nobody is
 // added until you say Add. Requests waiting for you come first, then a new link, then your links.
+//
+// Requests through links your other devices made show here too. Add or Decline on one is passed to
+// the device that made the link, which carries it out when it next runs (0062, option b).
 import { DEFAULT_INVITE_LINK_LIFETIME, DEFAULT_INVITE_LINK_USES, type PeerId } from '@pigeon/core'
 import { createSignal, For, Show } from 'solid-js'
 import { Button } from '../../../ui/button/button.tsx'
@@ -8,7 +11,7 @@ import { classes } from '../../../ui/classes/classes.ts'
 import { GroupBox } from '../../../ui/group-box/group-box.tsx'
 import { Select } from '../../../ui/select/select.tsx'
 import { FriendAvatar } from '../friend-avatar/friend-avatar.tsx'
-import type { LinkRequest, OwnLink } from '../service/invite-links.ts'
+import type { OtherLink, OwnLink, SharedRequest } from '../service/invite-links.ts'
 import type { Messenger } from '../service/messenger.ts'
 import styles from './invite-links.module.css'
 
@@ -76,14 +79,29 @@ export interface InviteLinksProps {
   now: () => number
 }
 
-/** How many people are waiting for you, on every link: for the tab's label. */
+/** Requests through your other devices' links that nobody here or there has decided yet. */
+const undecided = (messenger: Messenger) =>
+  messenger
+    .inviteLinksElsewhere()
+    .flatMap((link) =>
+      link.requests
+        .filter(
+          (request) =>
+            request.state === 'waiting' &&
+            (link.id === undefined ||
+              messenger.decisionOn(link.id, request.identity, request.at) === undefined),
+        )
+        .map((request) => ({ link, request })),
+    )
+
+/** How many people are waiting for you, on every link of every device: for the tab's label. */
 export const waitingCount = (messenger: Messenger): number =>
   messenger
     .inviteLinks()
     .reduce(
       (n, link) => n + link.requests.filter((request) => request.state === 'waiting').length,
       0,
-    )
+    ) + undecided(messenger).length
 
 export function InviteLinks(props: InviteLinksProps) {
   const [lifetime, setLifetime] = createSignal(String(DEFAULT_INVITE_LINK_LIFETIME))
@@ -130,22 +148,69 @@ export function InviteLinks(props: InviteLinksProps) {
       )
       .sort((a, b) => a.request.at - b.request.at)
 
+  /** Requests through your other devices' links still waiting there, decided here or not. */
+  const waitingElsewhere = () =>
+    props.messenger
+      .inviteLinksElsewhere()
+      .flatMap((link) =>
+        link.requests
+          .filter((request) => request.state === 'waiting')
+          .map((request) => ({ link, request })),
+      )
+      .sort((a, b) => a.request.at - b.request.at)
+
   const elsewhere = () =>
     props.messenger.inviteLinksElsewhere().filter((link) => link.open && link.expires > props.now())
       .length
 
+  const total = () => waiting().length + waitingElsewhere().length
+
   return (
     <div class={classes(styles.links, props.phone && styles.phone)}>
-      <Show when={waiting().length > 0}>
-        <GroupBox legend={`Waiting for you (${waiting().length})`}>
+      <Show when={total() > 0}>
+        <GroupBox legend={`Waiting for you (${total()})`}>
           <div class={styles.requests}>
             <For each={waiting()}>
               {({ link, request }) => (
                 <RequestRow
                   request={request}
-                  link={link}
+                  others={link.requests}
                   messenger={props.messenger}
-                  now={props.now}
+                  closed={() => closedLink(link, props.now())}
+                  onAdd={() => props.messenger.approveRequest(link.secret, request.identity)}
+                  onDecline={() => props.messenger.declineRequest(link.secret, request.identity)}
+                />
+              )}
+            </For>
+            <For each={waitingElsewhere()}>
+              {({ link, request }) => (
+                <RequestRow
+                  request={request}
+                  others={link.requests}
+                  messenger={props.messenger}
+                  closed={() => closedLink(link, props.now())}
+                  maker={makerName(props.messenger, link)}
+                  decided={() =>
+                    link.id === undefined
+                      ? undefined
+                      : props.messenger.decisionOn(link.id, request.identity, request.at)
+                  }
+                  onAdd={() =>
+                    props.messenger.decideElsewhere(
+                      link.secret,
+                      request.identity,
+                      request.at,
+                      'approve',
+                    )
+                  }
+                  onDecline={() =>
+                    props.messenger.decideElsewhere(
+                      link.secret,
+                      request.identity,
+                      request.at,
+                      'decline',
+                    )
+                  }
                 />
               )}
             </For>
@@ -212,8 +277,8 @@ export function InviteLinks(props: InviteLinksProps) {
         <Show when={elsewhere() > 0}>
           <p class={styles.muted}>
             {elsewhere() === 1
-              ? 'One more is open on another of your devices; requests through it go there.'
-              : `${elsewhere()} more are open on your other devices; requests through them go there.`}
+              ? 'One more is open on another of your devices. Requests through it show here too.'
+              : `${elsewhere()} more are open on your other devices. Requests through them show here too.`}
           </p>
         </Show>
       </GroupBox>
@@ -266,11 +331,26 @@ function LinkRow(props: {
   )
 }
 
+/** A link that can't let anyone else in: closed, full or over. */
+const closedLink = (link: OwnLink | OtherLink, now: number) =>
+  !link.open || link.used >= link.uses || link.expires <= now
+
+/** What the device that made a link is called on your list. */
+const makerName = (messenger: Messenger, link: OtherLink): string =>
+  messenger.devices().find((device) => device.id === link.owner)?.name ?? 'your other device'
+
 function RequestRow(props: {
-  request: LinkRequest
-  link: OwnLink
+  request: SharedRequest
+  /** Everyone who asked through the same link, to tell people with one name apart. */
+  others: readonly SharedRequest[]
   messenger: Messenger
-  now: () => number
+  closed: () => boolean
+  /** For a link another device made: what that device is called, which carries out a decision. */
+  maker?: string
+  /** For such a link: what your devices decided, waiting for its maker. */
+  decided?: () => 'approve' | 'decline' | undefined
+  onAdd: () => Promise<unknown>
+  onDecline: () => Promise<unknown>
 }) {
   const [busy, setBusy] = createSignal(false)
   const sameName = () =>
@@ -281,12 +361,15 @@ function RequestRow(props: {
           (friend.name === props.request.name || friend.handle === props.request.name) &&
           friend.id !== props.request.identity,
       ) ||
-    props.link.requests.some(
+    props.others.some(
       (other) => other.name === props.request.name && other.identity !== props.request.identity,
     )
   const already = () => props.messenger.friend(props.request.identity as PeerId) !== undefined
-  const full = () =>
-    !props.link.open || props.link.used >= props.link.uses || props.link.expires <= props.now()
+  const decided = () => props.decided?.()
+  const act = (run: () => Promise<unknown>) => {
+    setBusy(true)
+    void run().finally(() => setBusy(false))
+  }
   return (
     <div class={styles.request}>
       <FriendAvatar
@@ -306,39 +389,38 @@ function RequestRow(props: {
         <span class={styles.muted}>
           Check it with them some other way: anyone with the link can use any name.
         </span>
+        <Show when={props.maker !== undefined && decided() === undefined}>
+          <span class={styles.muted}>Through a link made on {props.maker}.</span>
+        </Show>
         <Show when={already()}>
           <span class={styles.muted}>Already your friend: adding them pairs you again.</span>
         </Show>
         <Show when={sameName()}>
           <span class={styles.warning}>Someone else here has the same name.</span>
         </Show>
-        <Show when={full()}>
+        <Show when={props.closed()}>
           <span class={styles.warning}>Its link is closed, so they can't be added through it.</span>
         </Show>
+        <Show when={decided()}>
+          {(kind) => (
+            <span class={styles.note} aria-live="polite">
+              {kind() === 'approve' ? 'Adding' : 'Declining'}: waiting for {props.maker} to do it
+              when it next runs.
+            </span>
+          )}
+        </Show>
       </div>
-      <div class={styles.requestActions}>
-        <Button
-          label="&Add"
-          isDefault
-          disabled={busy() || full()}
-          onClick={() => {
-            setBusy(true)
-            void props.messenger
-              .approveRequest(props.link.secret, props.request.identity)
-              .finally(() => setBusy(false))
-          }}
-        />
-        <Button
-          label="&Decline"
-          disabled={busy()}
-          onClick={() => {
-            setBusy(true)
-            void props.messenger
-              .declineRequest(props.link.secret, props.request.identity)
-              .finally(() => setBusy(false))
-          }}
-        />
-      </div>
+      <Show when={decided() === undefined}>
+        <div class={styles.requestActions}>
+          <Button
+            label="&Add"
+            isDefault
+            disabled={busy() || props.closed()}
+            onClick={() => act(props.onAdd)}
+          />
+          <Button label="&Decline" disabled={busy()} onClick={() => act(props.onDecline)} />
+        </div>
+      </Show>
     </div>
   )
 }

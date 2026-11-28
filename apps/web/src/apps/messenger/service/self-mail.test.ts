@@ -48,6 +48,7 @@ describe('self mail', () => {
       uses: 5,
       used: 0,
       open: true,
+      requests: [],
     }
     const news = { log: emptyDeviceLog(rook), keys: [], invites: [link] }
     expect(readSelfNews(rook, selfNewsBody(news))?.invites).toEqual([link])

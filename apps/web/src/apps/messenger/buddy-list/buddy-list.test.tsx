@@ -142,6 +142,8 @@ function named() {
     friends: () => [],
     sentAsks: () => [],
     inviteLinks: () => [],
+    inviteLinksElsewhere: () => [],
+    decisionOn: () => undefined,
     settings: () => ({ relayOnly: false }),
     deviceStatus: () => 'active',
     onlineCount: () => 0,
