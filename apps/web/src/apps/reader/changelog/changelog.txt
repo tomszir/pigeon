@@ -4,6 +4,34 @@
      `---'       version, newest first
 ==============================================
 
+0.8.5, 28 November 2026
+----------------------------------------------
+  * A friend added on one of your devices now
+    shows and works on your others, even when
+    the two are never open at the same time.
+    Friends from before 0.8.4 show on every
+    device too.
+  * Chats follow you: what was said on one
+    device, live or by letter, reaches your
+    others by mail, up to the last 200
+    messages of each chat.
+  * A message read on one device is read on
+    all of them, and unread messages stay
+    unread after a reload.
+  * Chats you already have count as read the
+    first time you open this version.
+  * Requests through an invite link show on
+    all your devices. Add or Decline on any of
+    them, and the device that made the link
+    does it when it next runs.
+  * Linking a device no longer fails over one
+    unreadable blocked person, and your other
+    devices can mail the new one straight
+    away.
+  * Pairing again with a friend can no longer
+    be undone by an unfriend from another of
+    your devices.
+
 0.8.4, 28 November 2026
 ----------------------------------------------
   * Messages are now drawn as chat panels with
