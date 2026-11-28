@@ -2,11 +2,11 @@ defect: opening a letter with a number JSON reads as Infinity throws, so one blo
 test: packages/core src/mail/mail.test.ts
 expect: refuses a letter with a number past what a double holds
 
-diff --git i/packages/core/src/mail/mail.ts w/packages/core/src/mail/mail.ts
-index f3d0055..ba58d8c 100644
---- i/packages/core/src/mail/mail.ts
-+++ w/packages/core/src/mail/mail.ts
-@@ -481,12 +481,7 @@ export async function openSealed(
+diff --git a/packages/core/src/mail/mail.ts b/packages/core/src/mail/mail.ts
+index bb37057..85aa8fa 100644
+--- a/packages/core/src/mail/mail.ts
++++ b/packages/core/src/mail/mail.ts
+@@ -495,12 +495,7 @@ export async function openSealed(
      if (!signature.ok) return err('malformed')
      // A number JSON reads as Infinity has no canonical form: the letter is malformed, never a
      // throw, which would stop every look at that Lighthouse while the blob is kept.
@@ -18,5 +18,5 @@ index f3d0055..ba58d8c 100644
 -    }
 +    const signed = canonicalBytes(letterPart(fieldsOnly))
      if (!(await crypto.verify(letter.from, signature.value, signed))) return err('bad-signature')
-     // Committed as one kind, signed as another: not something an honest sender makes.
-     if (kind !== undefined && kind !== fieldsOnly.kind) return err('malformed')
+     // Committed as one kind, signed as another: not something an honest sender makes. Nor is a
+     // kind sealed only with HPKE in a `v: 1` blob, whose commitment names no kind.
