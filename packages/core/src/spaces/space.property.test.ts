@@ -576,7 +576,7 @@ const op: fc.Arbitrary<Op> = fc.oneof(
       member: memberIndex,
     }),
   },
-  { weight: 1, arbitrary: fc.record({ kind: fc.constant('recover' as const) }) },
+  { weight: 2, arbitrary: fc.record({ kind: fc.constant('recover' as const) }) },
   { weight: 2, arbitrary: fc.record({ kind: fc.constant('pin' as const) }) },
   {
     weight: 3,
@@ -602,7 +602,7 @@ const op: fc.Arbitrary<Op> = fc.oneof(
     }),
   },
 )
-const history = fc.array(op, { minLength: 1, maxLength: 30 })
+const history = fc.array(op, { minLength: 8, maxLength: 36 })
 
 /** How everything signed reaches fresh devices: in which order, and in pieces of what size. */
 const delivery = fc.record({
