@@ -5,12 +5,13 @@
 //
 // - `{ v: "pigeon/lighthouses/v1", identity, device, list, changedAt, sig }`, signed by `device`
 //   over everything but `sig`. Up to 4 addresses.
-// - It counts when `device` is or was on `identity`'s log, under the Removed devices rule: one
-//   stamped at or after its device's removal counts for nothing.
+// - It counts while `device` is active on `identity`'s newest log. Once that device is removed
+//   its statements count for nothing, however they're dated: a stolen device can't keep a
+//   member's mail at its Lighthouse. The member's other devices sign a new one.
 // - The newest `changedAt` wins, then the lower signature. One more than a day ahead of this
 //   device's clock is refused.
 
-import { type DeviceLog, everDevices, removalsOf } from '../devices/device-log.ts'
+import { type DeviceLog, deviceState } from '../devices/device-log.ts'
 import { base32DecodeExact, base32Encode } from '../encoding/bytes.ts'
 import { canonicalBytes, type Json } from '../encoding/canonical.ts'
 import type { Crypto, Signer } from '../identity/crypto.ts'
@@ -117,7 +118,7 @@ export async function signLighthouses(
 
 /**
  * Whether a statement counts on a device holding `log` for its identity, at `now`: its shape,
- * its device on the log and not removed before it, dated no more than a day ahead, and signed.
+ * its device active on the log, dated no more than a day ahead, and signed.
  */
 export async function statementCounts(
   crypto: Crypto,
@@ -129,9 +130,9 @@ export async function statementCounts(
   if (log === undefined || log.identity !== statement.identity) return false
   if (statement.changedAt > now + STATEMENT_AHEAD_MS || statement.changedAt > STAMP_CAP)
     return false
-  if (!everDevices(log).has(statement.device)) return false
-  const removal = removalsOf(log).get(statement.device)
-  if (removal !== undefined && statement.changedAt >= removal.at) return false
+  // Only while its device is on the list: a removed device's statement, backdated or not, would
+  // keep a member's mail at a Lighthouse they never chose until they happened to sign another.
+  if (!deviceState(log).active.has(statement.device)) return false
   const signature = base32DecodeExact(statement.sig)
   return (
     signature.ok &&

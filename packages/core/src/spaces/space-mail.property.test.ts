@@ -31,7 +31,7 @@ import {
   signSpaceTomb,
   spaceView,
 } from './space.ts'
-import { spaceCard, takeSpaceCard } from './space-card.ts'
+import { spaceCards, takeSpaceCards } from './space-card.ts'
 import { type SpaceEntry, type SpaceTomb, sigKey, signSpaceEntry, signTomb } from './space-entry.ts'
 import {
   deviceLogHead,
@@ -296,13 +296,15 @@ async function play(ops: readonly Op[]) {
   }
   await settle(writer)
   const phone = devices[1] as Device
-  phone.held = await takeSpaceCard(
-    crypto,
-    undefined,
-    (await spaceCard(crypto, writer.held as SpaceHeld, ownerId)) as Json,
-    ownerId,
-    now,
-  )
+  phone.held = (
+    await takeSpaceCards(
+      crypto,
+      undefined,
+      await spaceCards(crypto, writer.held as SpaceHeld, ownerId),
+      ownerId,
+      now,
+    )
+  ).held
   await settle(phone)
   const welcome = new Set<PeerId>()
 
@@ -521,13 +523,12 @@ async function play(ops: readonly Op[]) {
   }
 
   const takeCards = async () => {
-    for (const card of tablet.cards) {
-      const had = tablet.held
-      const taken = await takeSpaceCard(crypto, tablet.held, card, tablet.identity, now)
-      if (taken !== undefined) await change(tablet, taken)
-      if (had === undefined && tablet.held !== undefined) await settle(tablet)
-    }
-    tablet.cards = []
+    if (tablet.cards.length === 0) return
+    const had = tablet.held
+    const taken = await takeSpaceCards(crypto, tablet.held, tablet.cards, tablet.identity, now)
+    if (taken.held !== undefined) await change(tablet, taken.held)
+    if (had === undefined && tablet.held !== undefined) await settle(tablet)
+    tablet.cards = [...taken.left] as Json[]
   }
 
   /** Nothing any device holds is other than what its signer signed (invariant 4). */
@@ -612,8 +613,7 @@ async function play(ops: readonly Op[]) {
           if (own.held !== undefined)
             await change(own, await mergeSpaceLog(crypto, own.held, added.log))
         if (ann.held !== undefined) {
-          const card = await spaceCard(crypto, ann.held, annId)
-          if (card !== undefined) tablet.cards.push(card)
+          tablet.cards.push(...(await spaceCards(crypto, ann.held, annId)))
         }
         break
       }
@@ -666,8 +666,7 @@ async function play(ops: readonly Op[]) {
     if (linked) {
       const ann = byId(annId)
       if (tablet.held === undefined && ann.held !== undefined) {
-        const card = await spaceCard(crypto, ann.held, annId)
-        if (card !== undefined) tablet.cards.push(card)
+        tablet.cards.push(...(await spaceCards(crypto, ann.held, annId)))
       }
       await takeCards()
     }
@@ -743,7 +742,7 @@ describe('mail:space between member devices', () => {
           expect(sealingGen(final, held, member, known)).toBe(newest)
         }
       }),
-      { numRuns: 80 },
+      { numRuns: 100 },
     )
   }, 120_000)
 })

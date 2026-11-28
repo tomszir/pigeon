@@ -33,7 +33,7 @@ import {
   signSpaceTomb,
   spaceView,
 } from './space.ts'
-import { spaceCard, takeSpaceCard } from './space-card.ts'
+import { SPACE_CARD_BYTES, spaceCards, takeSpaceCards } from './space-card.ts'
 import {
   deviceLogHead,
   heardSpace,
@@ -496,7 +496,7 @@ describe('entries and tombs before their signer’s log (#322)', () => {
 })
 
 describe('Lighthouse statements', () => {
-  it('count from a device on the identity’s log, before its removal, at most a day ahead', async () => {
+  it('count from a device active on the identity’s log, at most a day ahead', async () => {
     const annLog = await withDevice(
       await withDevice(emptyDeviceLog(ann.id), ann, annPhone, 3),
       ann,
@@ -512,7 +512,9 @@ describe('Lighthouse statements', () => {
     const fine = await sign(ann, NOW)
     const cases: [string, unknown, boolean][] = [
       ['from her first device', fine, true],
-      ['from her phone, before its removal', await sign(annPhone, 99), true],
+      // A removed device's word counts for nothing, however it's dated: else a stolen phone
+      // could keep her mail at its Lighthouse until she happened to sign another.
+      ['from her phone, dated before its removal', await sign(annPhone, 99), false],
       ['from her phone, at its removal', await sign(annPhone, 100), false],
       ['from her phone, after its removal', await sign(annPhone, NOW), false],
       ['from a device never on her log', await sign(mallory, NOW), false],
@@ -588,11 +590,16 @@ describe('the space mail kind', () => {
 })
 
 describe('space cards', () => {
+  const card = async (held: SpaceHeld, who: Signer, bytes?: number) =>
+    spaceCards(crypto, held, who.id, bytes)
+  const takeCards = async (held: SpaceHeld | undefined, cards: unknown[], who: Signer) =>
+    takeSpaceCards(crypto, held, cards, who.id, NOW)
+
   it('go only while you are in, and bring no group back after you left', async () => {
     const { held } = await group()
-    const card = await spaceCard(crypto, held, ann.id)
-    expect(card).toBeDefined()
-    const taken = (await takeSpaceCard(crypto, undefined, card, ann.id, NOW)) as SpaceHeld
+    const cards = await card(held, ann)
+    expect(cards).toHaveLength(1)
+    const taken = (await takeCards(undefined, cards, ann)).held as SpaceHeld
     expect(memberStatus(await view(taken), ann.id)).toBe('in')
     expect([...taken.secrets.keys()]).toEqual([0])
     expect(taken.logs.get(owner.id)).toEqual(held.logs.get(owner.id))
@@ -608,14 +615,261 @@ describe('space cards', () => {
       ...taken,
       space: await mergeSpace(crypto, taken.space, { tombs: [leave] }, taken.logs),
     }
-    expect(await spaceCard(crypto, left, ann.id)).toBeUndefined()
-    const again = (await takeSpaceCard(crypto, left, card, ann.id, NOW)) as SpaceHeld
+    expect(await card(left, ann)).toEqual([])
+    const again = (await takeCards(left, cards, ann)).held as SpaceHeld
     expect(memberStatus(await view(again), ann.id)).toBe('out')
     // And a card for a group someone isn't in starts nothing.
-    expect(await takeSpaceCard(crypto, undefined, card, mallory.id, NOW)).toBeUndefined()
+    expect((await takeCards(undefined, cards, mallory)).held).toBeUndefined()
     // A card with its secret swapped keeps no secret for that gen.
-    const swapped = { ...(card as Record<string, Json>), secret: base32Encode(await secret('x')) }
-    const none = (await takeSpaceCard(crypto, undefined, swapped, ann.id, NOW)) as SpaceHeld
+    const swapped = {
+      ...(cards[0] as Record<string, Json>),
+      secret: base32Encode(await secret('x')),
+    }
+    const none = (await takeCards(undefined, [swapped], ann)).held as SpaceHeld
     expect(none.secrets.size).toBe(0)
+  })
+
+  it('go as pages for a long chain, kept until together they show you in', async () => {
+    let { held } = await group()
+    for (let n = 0; n < 160; n++) held = await write(held, { kind: 'name', name: `Club ${n}` })
+    const cat = fakeSigner('cat')
+    held = await write(held, {
+      kind: 'add',
+      member: cat.id,
+      inc: await bytes16('cat'),
+      name: 'Cat',
+    })
+    held = await mergeSpaceLog(crypto, held, emptyDeviceLog(cat.id))
+    const pages = await card(held, cat)
+    expect(pages.length).toBeGreaterThan(1)
+    for (const page of pages)
+      expect(canonicalBytes(page).length).toBeLessThanOrEqual(SPACE_CARD_BYTES)
+    // Each page on its own shows nothing yet: they wait for the rest.
+    let taken = await takeCards(undefined, [pages[0]], cat)
+    expect(taken.held).toBeUndefined()
+    for (const page of pages.slice(1))
+      taken = await takeCards(undefined, [...taken.left, page], cat)
+    const cats = taken.held as SpaceHeld
+    expect(memberStatus(await view(cats), cat.id)).toBe('in')
+    expect((await view(cats)).name).toBe('Club 159')
+  })
+
+  it('carry only the tombs that decide something', async () => {
+    const { held } = await group()
+    const inc = await bytes16(`inc ${ann.id}`)
+    const leaves = []
+    for (let n = 0; n < 40; n++)
+      leaves.push(
+        await signSpaceTomb(
+          annPhone,
+          held.space,
+          { member: ann.id, inc, by: ann.id, upto: { [annPhone.id]: 100 - n } },
+          60 + n,
+        ),
+      )
+    const space = await mergeSpace(crypto, held.space, { tombs: leaves }, held.logs)
+    const [page] = await card({ ...held, space }, ben)
+    expect((page as { tombs: unknown[] }).tombs).toEqual([leaves.at(-1)])
+    const bens = (await takeCards(undefined, [page], ben)).held as SpaceHeld
+    expect((await view(bens)).cuts).toEqual((await view({ ...held, space })).cuts)
+  })
+})
+
+describe('after the review', () => {
+  it('lets a secret that holds replace one kept under a gen a recovery reused', async () => {
+    const { held, ownerLog } = await group()
+    // Ben took gen 1 from the old writer, then the owner recovered and the new writer pinned
+    // the head before that rekey and rekeyed gen 1 again.
+    const stale = await secret('stale 1')
+    const fresh = await secret('fresh 1')
+    const old = await write(held, { kind: 'rekey', secret: stale })
+    let bens: SpaceHeld = { ...old, secrets: new Map([...old.secrets, [1, stale]]) }
+    const recovered = await recoverDeviceLog(
+      owner.id,
+      ownerLog,
+      recovery,
+      {
+        epoch: 1,
+        writer: tablet.id,
+        keep: [{ device: tablet.id, name: 'Tablet' }],
+        next: owner.id,
+      },
+      60,
+    )
+    if (recovered === undefined) throw new Error('no recovery')
+    const tablets = await mergeSpaceLog(crypto, held, recovered)
+    const before = (await view(held)).chain.at(-1)?.sig
+    let next = await write(tablets, { kind: 'pin', after: before as string }, tablet, 61)
+    next = await write(next, { kind: 'rekey', secret: fresh }, tablet, 62)
+    next = { ...next, secrets: new Map([...next.secrets, [1, fresh]]) }
+    const letter = await letterFor(next, owner, tablet, ben.id, { welcome: true })
+    bens = (await take(bens, ben, ben, [letter])).held as SpaceHeld
+    expect((await view(bens)).epoch).toBe(1)
+    expect(bens.secrets.get(1)).toEqual(fresh)
+  })
+
+  it('passes a waiting group on, so the new writer gets it to pin', async () => {
+    const { held, ownerLog } = await group()
+    const recovered = await recoverDeviceLog(
+      owner.id,
+      ownerLog,
+      recovery,
+      {
+        epoch: 1,
+        writer: tablet.id,
+        keep: [{ device: tablet.id, name: 'Tablet' }],
+        next: owner.id,
+      },
+      60,
+    )
+    if (recovered === undefined) throw new Error('no recovery')
+    const bens = await mergeSpaceLog(crypto, held, recovered)
+    expect((await view(bens)).status).toBe('waiting')
+    // Ben's letters still go: to the owner's devices, the new writer's among them, with the secret.
+    const letters = await planSpaceMail(crypto, bens, self(ben), new Map(), {
+      welcome: new Set([owner.id]),
+    })
+    const toOwner = letters.find((letter) => letter.member === owner.id)
+    expect(toOwner?.devices).toEqual([tablet.id])
+    expect((toOwner?.body as { secret?: unknown } | undefined)?.secret).toBeDefined()
+    const toAnn = letters.find((letter) => letter.member === ann.id)
+    expect(toAnn).toBeDefined()
+    expect((toAnn?.body as { secret?: unknown } | undefined)?.secret).toBeUndefined()
+    const tablets = (
+      await take(undefined, owner, tablet, [
+        {
+          sender: ben.id,
+          from: ben.id,
+          head: deviceLogHead(bens.logs.get(ben.id) as DeviceLog),
+          body: toOwner?.body,
+        },
+      ])
+    ).held as SpaceHeld
+    expect(tablets).toBeDefined()
+    const pinned = await write(tablets, { kind: 'pin' }, tablet, 61)
+    expect((await view(pinned)).status).toBe('open')
+  })
+
+  it('welcomes a member whose welcome takes several letters, fetched apart', async () => {
+    let { held } = await group()
+    for (let n = 0; n < 160; n++) held = await write(held, { kind: 'name', name: `Club ${n}` })
+    const cat = fakeSigner('cat')
+    held = await write(held, {
+      kind: 'add',
+      member: cat.id,
+      inc: await bytes16('cat'),
+      name: 'Cat',
+    })
+    held = await mergeSpaceLog(crypto, held, emptyDeviceLog(cat.id))
+    let peers = new Map<PeerId, SpacePeer>()
+    let cats: SpaceHeld | undefined
+    let left: SpaceMailIn[] = []
+    let pages = 0
+    for (let round = 0; round < 10 && cats === undefined; round++) {
+      const letters = await planSpaceMail(crypto, held, self(owner), peers, {
+        welcome: new Set([cat.id]),
+      })
+      const toCat = letters.find((letter) => letter.member === cat.id)
+      for (const letter of letters) peers = new Map([...peers, ...letter.peers])
+      if (toCat === undefined) break
+      pages += 1
+      const head = deviceLogHead(held.logs.get(owner.id) as DeviceLog)
+      const taken = await take(undefined, cat, cat, [
+        ...left,
+        { sender: owner.id, from: owner.id, head, body: toCat.body },
+      ])
+      cats = taken.held
+      left = [...taken.left]
+    }
+    expect(pages).toBeGreaterThan(1)
+    expect(memberStatus(await view(cats as SpaceHeld), cat.id)).toBe('in')
+  })
+
+  it('names device logs only by the owner’s adds, so made-up leavers take no room', async () => {
+    const { held } = await group()
+    const strangers = Array.from({ length: 70 }, (_, n) => fakeSigner(`stranger ${n}`))
+    const tombs = []
+    for (const stranger of strangers)
+      tombs.push(
+        await signSpaceTomb(
+          stranger,
+          held.space,
+          { member: stranger.id, inc: await bytes16(stranger.id), by: stranger.id, upto: {} },
+          5,
+        ),
+      )
+    const letter = await letterFor(held, ann, ann, ben.id, { welcome: true })
+    const body = letter.body as Record<string, Json>
+    const junk = {
+      ...letter,
+      body: {
+        ...body,
+        tombs: tombs as unknown as Json,
+        logs: [
+          ...(body['logs'] as Json[]),
+          ...strangers.map((stranger) => emptyDeviceLog(stranger.id) as unknown as Json),
+        ],
+      },
+    }
+    const bens = (await take(held, ben, ben, [junk])).held as SpaceHeld
+    expect([...bens.logs.keys()].sort()).toEqual([owner.id, ann.id, ben.id].sort())
+    expect(bens.space.tombs).toEqual([])
+  })
+
+  it('keeps device logs and sealing keys in their own fields only', async () => {
+    const { held, annLog } = await group()
+    const annKey = await bindSealingKey(ann, seal.sealer('ann'))
+    const newer = await withDevice(annLog, ann, annTablet, 40)
+    const padded = {
+      ...newer,
+      junk: 'x'.repeat(100),
+      entries: newer.entries.map((entry) => ({ ...entry, junk: 1 })),
+    }
+    const letter = await letterFor(held, ann, ann, ben.id, { welcome: true })
+    const body = letter.body as Record<string, Json>
+    const altered = {
+      ...letter,
+      head: deviceLogHead(newer),
+      body: {
+        ...body,
+        logs: [padded as unknown as Json],
+        books: { [ann.id]: { keys: [{ ...annKey, junk: 1 } as unknown as Json] } },
+      },
+    }
+    const bens = (await take(held, ben, ben, [altered])).held as SpaceHeld
+    expect(bens.logs.get(ann.id)).toEqual(newer)
+    expect(bens.books.get(ann.id)).toBeUndefined()
+    // Without the HPKE claim, a key is no use for `mail:space`: not kept either.
+    const { hpke: _, ...older } = annKey
+    expect(
+      (await putBook(crypto, bens, ann.id, { keys: [older] }, NOW)).books.get(ann.id),
+    ).toBeUndefined()
+    const kept = await putBook(crypto, bens, ann.id, { keys: [annKey] }, NOW)
+    expect(kept.books.get(ann.id)?.keys.get(ann.id)).toEqual(annKey)
+  })
+
+  it('sends an add only once every tomb the member lacks has gone', async () => {
+    let { held } = await group()
+    const tombs = []
+    for (let n = 0; n < 30; n++)
+      tombs.push(
+        await signSpaceTomb(
+          owner,
+          held.space,
+          { member: ben.id, inc: await bytes16(`gone ${n}`), by: owner.id, upto: {} },
+          40 + n,
+        ),
+      )
+    held = { ...held, space: await mergeSpace(crypto, held.space, { tombs }, held.logs) }
+    held = await write(held, { kind: 'name', name: 'Readers' })
+    const [first] = await planSpaceMail(crypto, held, self(owner), new Map(), {
+      welcome: new Set([ann.id]),
+      bytes: 6000,
+    }).then((letters) => letters.filter((letter) => letter.member === ann.id))
+    const body = first?.body as { tombs: unknown[]; chain: unknown[]; secret?: unknown }
+    expect(body.tombs.length).toBeGreaterThan(0)
+    expect(body.tombs.length).toBeLessThan(30)
+    expect(body.chain).toEqual([])
+    expect(body.secret).toBeUndefined()
   })
 })

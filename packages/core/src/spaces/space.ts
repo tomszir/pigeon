@@ -278,6 +278,38 @@ async function countingTombs(crypto: Crypto, space: Space, logs: SpaceLogs) {
 }
 
 /**
+ * The counting tombs that decide something: per incarnation, each tomb that has the lowest `upto`
+ * for some device it names, or the one with the lowest signature when none names a device. The
+ * same ends and cuts follow from these as from every tomb held, so a space card needn't carry a
+ * member's thousand leaves of one incarnation.
+ */
+export async function decidingTombs(
+  crypto: Crypto,
+  space: Space,
+  logs: SpaceLogs,
+): Promise<readonly SpaceTomb[]> {
+  const groups = new Map<string, SpaceTomb[]>()
+  for (const tomb of await countingTombs(crypto, space, logs)) {
+    const key = incKey(tomb.member, tomb.inc)
+    groups.set(key, [...(groups.get(key) ?? []), tomb])
+  }
+  const out: SpaceTomb[] = []
+  for (const group of groups.values()) {
+    const sorted = [...group].sort(compareTombs)
+    const lowest = new Map<PeerId, { readonly seq: number; readonly tomb: SpaceTomb }>()
+    for (const tomb of sorted)
+      for (const [device, seq] of Object.entries(tomb.upto)) {
+        const best = lowest.get(device)
+        if (best === undefined || seq < best.seq) lowest.set(device, { seq, tomb })
+      }
+    const chosen = new Set([...lowest.values()].map((best) => best.tomb))
+    if (chosen.size === 0 && sorted[0] !== undefined) chosen.add(sorted[0])
+    out.push(...chosen)
+  }
+  return out.sort(compareTombs)
+}
+
+/**
  * The cut for each member with counting tombs and no live incarnation: per incarnation, the
  * lowest `upto` over its tombs for each device they name; then per device the highest of those
  * over the member's incarnations. A device no tomb names gets nothing.
@@ -307,7 +339,38 @@ function cutsOf(tombs: readonly SpaceTomb[], live: ReadonlySet<PeerId>) {
 export async function spaceView(crypto: Crypto, space: Space, logs: SpaceLogs): Promise<SpaceView> {
   const tree = await readTree(crypto, space, logs.get(space.owner))
   const chain = chainTo(tree, tree.epoch).map((node) => node.entry)
+  return viewOf(space, tree.epoch, chain, await countingTombs(crypto, space, logs), false)
+}
+
+/**
+ * The view, but while the group waits after a recovery, read from the best head this device holds
+ * rather than from nothing: still `waiting`, with the members, names and checks that chain gives.
+ * Who to pass the group's state to, and which secrets hold, while the new writer hasn't pinned.
+ * Nothing is sealed by it.
+ */
+export async function heldView(crypto: Crypto, space: Space, logs: SpaceLogs): Promise<SpaceView> {
+  const tree = await readTree(crypto, space, logs.get(space.owner))
+  const counting = chainTo(tree, tree.epoch).map((node) => node.entry)
   const tombs = await countingTombs(crypto, space, logs)
+  if (counting.length > 0) return viewOf(space, tree.epoch, counting, tombs, false)
+  return viewOf(space, tree.epoch, bestOlder(tree), tombs, true)
+}
+
+/** While waiting: the chain as it counts to the newest older epoch that has one. */
+function bestOlder(tree: Tree): readonly SpaceEntry[] {
+  const older = [...tree.nodes.values()]
+    .filter((node) => node.valid)
+    .map((node) => node.entry.epoch)
+  return chainTo(tree, Math.max(-1, ...older)).map((node) => node.entry)
+}
+
+function viewOf(
+  space: Space,
+  epoch: number,
+  chain: readonly SpaceEntry[],
+  tombs: readonly SpaceTomb[],
+  waiting: boolean,
+): SpaceView {
   const ended = new Set(tombs.map((tomb) => incKey(tomb.member, tomb.inc)))
   const members = new Map<PeerId, SpaceMember>()
   const checks = new Map<number, string>()
@@ -349,8 +412,8 @@ export async function spaceView(crypto: Crypto, space: Space, logs: SpaceLogs): 
   return {
     space: space.space,
     owner: space.owner,
-    status: chain.length === 0 ? 'waiting' : closed ? 'closed' : 'open',
-    epoch: tree.epoch,
+    status: waiting || chain.length === 0 ? 'waiting' : closed ? 'closed' : 'open',
+    epoch,
     chain,
     name: cleanHandle(name) || (chain.length === 0 ? '' : 'Group'),
     gen,
@@ -373,10 +436,7 @@ export async function heldChain(
   const tree = await readTree(crypto, space, logs.get(space.owner))
   const counting = chainTo(tree, tree.epoch)
   if (counting.length > 0) return counting.map((node) => node.entry)
-  const older = [...tree.nodes.values()]
-    .filter((node) => node.valid)
-    .map((node) => node.entry.epoch)
-  return chainTo(tree, Math.max(-1, ...older)).map((node) => node.entry)
+  return bestOlder(tree)
 }
 
 /** A member's state in ADR-0067's table: `in` while live, `closed` once the group is. */

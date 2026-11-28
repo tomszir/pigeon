@@ -403,8 +403,10 @@ export type {
 export {
   appendSpaceEntry,
   chatCounts,
+  decidingTombs,
   emptySpace,
   heldChain,
+  heldView,
   MAX_PENDING,
   memberStatus,
   mergeSpace,
@@ -413,7 +415,8 @@ export {
   signSpaceTomb,
   spaceView,
 } from './spaces/space.ts'
-export { SPACE_CARD_BYTES, spaceCard, takeSpaceCard } from './spaces/space-card.ts'
+export type { SpaceCardsTaken } from './spaces/space-card.ts'
+export { SPACE_CARD_BYTES, spaceCards, takeSpaceCards } from './spaces/space-card.ts'
 export type {
   SpaceChange,
   SpaceEntry,
@@ -455,8 +458,10 @@ export {
   deviceLogHead,
   heardSpace,
   MAX_BOOK_KEYS,
+  MAX_WELCOME_PAGES,
   mergeSpaceLog,
   padSpaceBody,
+  plainDeviceLog,
   planSpaceMail,
   putBook,
   readSpaceMailBody,
