@@ -43,7 +43,7 @@ The next releases, in build order. Each matches a GitHub milestone of the same n
 - Shared spaces (a room, a member list, a signed log, an ephemeral channel) that pair chats move onto.
 - Private groups of up to 12 with an owner-signed membership log.
 - Group invites and group mail through the Lighthouse mailbox.
-- A decision between MLS (RFC 9420) and sender keys for group messages.
+- Group messages fanned out per member and per device, as [0066](decisions/0066-letters-and-groups-through-per-device-sessions.md) decides: one letter and one receipt per member, no sequencer and no MLS. Wraps stay HPKE until 0.10.0, so group letters have no forward secrecy yet.
 - Group chat format: each member's name and colour above their panels, one mark per message with who has it, one envelope naming everyone who left letters, join and leave lines, "Ren and Sam are typing". Fixed once the protocol work is.
 - Pigeon on your phone:
   - installable to the Home Screen
@@ -55,7 +55,7 @@ The next releases, in build order. Each matches a GitHub milestone of the same n
 
 ### 0.10.0 · Forward secrecy
 
-- Letters sealed with one-time prekeys and a ratchet from a maintained library, so a key stolen later can't open letters carriers still hold.
+- Every letter's wraps carry an Olm message from vodozemac (one-time and fallback keys, a double ratchet per pair of devices), for friends, groups and your own devices' chat pages, so a key stolen later can't open letters carriers still hold ([0066](decisions/0066-letters-and-groups-through-per-device-sessions.md)).
 - Online mutual friends as carriers beside the Lighthouse.
 - Letters in Flight, saying who carried each one.
 
@@ -120,8 +120,8 @@ Work that gets a version once it's among the next few releases, in this order.
 - Explorer on this computer (0.6.0) follows [0032](decisions/0032-explorer-on-this-computer-first.md): Explorer, PigeonHTML and in-world Help for pages that ship with Pigeon, built alongside the protocol work; Pigeonweb adds the peer net to it.
 - The Lighthouse (0.8.0) follows [0037](decisions/0037-the-lighthouse-and-its-mailbox.md), now accepted: Lighthouses reached over WebSocket, with mail sealed to devices under daily tags, so any Lighthouse can carry anyone's mail. It rewords the brief's rule on servers, since an official Lighthouse is a server the maintainer runs that holds only mail it can't open or attribute, and supersedes 0005's "the Lighthouse is hosted separately". The mailbox that [0024](decisions/0024-a-signed-list-of-devices.md) and [0026](decisions/0026-pair-rooms-from-a-shared-secret.md) expect to come with async invites is this one.
 - Async invites (0.8.0) follow [0038](decisions/0038-invite-links-through-lighthouses.md), now accepted: invite links with their own time and number of uses, a card signed with the inviter's newest device log, requests sealed to the inviter's devices and answers under a reply secret only the asker knows. It drops the "Live invites only" setting, since codes are the live way.
-- Letters' first part (0.8.0) follows [0039](decisions/0039-messages-through-lighthouses.md), now accepted: messages written while a friend isn't connected go as letters through the Lighthouses, carrying the chat's own signed entries, with each message saying where it is. One-time prekeys for forward secrecy, mutual friends as carriers and rotating tags come in 0.10.0 · Forward secrecy, with a decision of their own.
-- Groups (0.9.0) need a decision on shared spaces, written with MLS in mind, that chooses between per-device sessions with MLS and sender keys for groups and forward secrecy alike; and one on push subscriptions, since the Lighthouse would hold them.
+- Letters' first part (0.8.0) follows [0039](decisions/0039-messages-through-lighthouses.md), now accepted: messages written while a friend isn't connected go as letters through the Lighthouses, carrying the chat's own signed entries, with each message saying where it is. Forward secrecy comes in 0.10.0 by [0066](decisions/0066-letters-and-groups-through-per-device-sessions.md). Mutual friends as carriers and rotating tags come with it.
+- Groups (0.9.0) and Forward secrecy (0.10.0) follow [0066](decisions/0066-letters-and-groups-through-per-device-sessions.md), now accepted: per-device Olm sessions for every letter, groups fanned out per member and per device, and neither MLS nor sender keys. Groups still need a decision on shared spaces (the member list, single-writer or merged as a set, and a sealed letter kind for one-time key batches between members who aren't friends, as 0066 asks) and one on push subscriptions, since the Lighthouse would hold them.
 - Files (0.11.0) needs a decision on Lighthouses holding sealed file chunks before its code, since it changes the Lighthouse's limits and quotas.
 - Pigeonweb (0.12.0) needs a decision on how chunks are named and what a site's manifest holds, which also says what a mirror checks; and one on what a Lighthouse operator can refuse to serve, and how, since it's the first time a Lighthouse serves content to anyone who asks.
 - Lighthouses for everyone needs a decision on Lighthouses run by others: trust defaults, what an operator sees, and signed release builds for a Lighthouse that serves Pigeon.
