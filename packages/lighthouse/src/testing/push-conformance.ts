@@ -36,7 +36,7 @@ export const PUSH_DROPS: readonly string[] = ['d1', 'd2', 'd3', 'd4']
 export const PUSH_TAGS: readonly string[] = ['t1', 't2', 't3']
 
 /** The longest a trace's registration asks for: 13 days, inside its 14 days of tokens. */
-export const MAX_TRACE_SECONDS = 13 * 24 * 60 * 60
+export const MAX_TRACE_SECONDS: number = 13 * 24 * 60 * 60
 
 /** A small seeded generator (mulberry32). */
 function random(seed: number): () => number {
