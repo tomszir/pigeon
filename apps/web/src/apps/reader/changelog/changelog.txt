@@ -4,6 +4,11 @@
      `---'       version, newest first
 ==============================================
 
+0.8.7, 28 November 2026
+----------------------------------------------
+  * Write the add for old friends at every
+    start, not once.
+
 0.8.6, 28 November 2026
 ----------------------------------------------
   * Devices linked before 0.8.4 work again.
