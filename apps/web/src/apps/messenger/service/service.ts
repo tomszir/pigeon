@@ -935,6 +935,9 @@ export async function createMessenger(deps: MessengerDeps) {
    */
   function takeCards(items: readonly CardFrom[]): Promise<void> {
     const next = cardsQueue.then(async () => {
+      // A farewell owed for a friendship the log hasn't ended is written first, so a card for it
+      // finds it ended and is dropped (#295).
+      await tombFarewells()
       let waitingChanged = false
       for (const item of items) {
         const card = await readCard(crypto, self, item.card)
@@ -1970,6 +1973,21 @@ export async function createMessenger(deps: MessengerDeps) {
     if (ops.length > 0) await sharedLog.write(ops).catch(() => undefined)
   }
 
+  /**
+   * Farewell wins (0067, #295): a farewell this device still owes, for a friendship the shared
+   * log hasn't ended, writes the tomb. Tombs are final, so a card for that friendship, here or on
+   * another device of yours, never brings the friend back; pairing again is a new friendship.
+   * Checked at every start and before cards are taken, as the tomb may not have been written
+   * (this device read as removed, say) or may not have arrived.
+   */
+  async function tombFarewells() {
+    const ended = sharedLog.view().ended
+    const ops: SharedOp[] = farewells().flatMap(({ id, inc }) =>
+      inc === undefined || ended.has(inc) ? [] : [{ kind: 'tomb', friend: id, inc }],
+    )
+    if (ops.length > 0) await sharedLog.write(ops).catch(() => undefined)
+  }
+
   /** A friend through an invite link, either way round: saved with all a link says of them. */
   async function befriendByLink(found: LinkFriend) {
     const view = await addFriend({
@@ -2050,6 +2068,7 @@ export async function createMessenger(deps: MessengerDeps) {
       stopped: () => closed,
     })
   await nameOldFriendships()
+  await tombFarewells()
   // What the shared log already holds, applied: entries kept before a reload or a crash, or an
   // add and its tomb taken together, never show up as a change.
   await dataSync.apply(sharedLog.view()).catch(() => undefined)
@@ -2143,6 +2162,7 @@ export async function createMessenger(deps: MessengerDeps) {
       const old = kept?.replacing?.heardAt === undefined ? kept?.replacing?.old : undefined
       const record: FarewellRecord = {
         id,
+        ...(view.inc === undefined ? {} : { inc: view.inc }),
         ...(view.secret === undefined ? {} : { secret: view.secret }),
         ...(old === undefined ? {} : { old }),
         ...(mailed ? { mailed: true } : {}),

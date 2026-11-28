@@ -55,7 +55,7 @@ async function rookWithMika() {
     await flush(800)
     return back
   }
-  return { clock, lighthouse, laptop, mika, phone, phoneApart }
+  return { network, clock, lighthouse, laptop, mika, phone, phoneApart }
 }
 
 const mikaOn = (side: Side) => side.messenger.friends()[0]
@@ -560,5 +560,69 @@ describe('pairing again with a current friend', () => {
     await byMail([back, laptop], clock, 4)
     const chat = back.messenger.friend(id)?.log.entries.map((entry) => entry.text) ?? []
     expect(chat).not.toContain('before the unfriend')
+  })
+})
+
+describe('a farewell and a friend back by card (#295)', () => {
+  /** The phone's removal of Mika, left with its farewell owed and no tomb in the log. */
+  async function phoneRemovedMika() {
+    const world = await rookWithMika()
+    const { clock, lighthouse, phone, mika } = world
+    const id = mika.messenger.self
+    const inc = phone.messenger.friend(id)?.inc
+    if (inc === undefined) throw new Error('no incarnation')
+    await away(phone)
+    const [friend] = (await phone.store.get('friends')) as { id: string; secret: string }[]
+    if (friend === undefined) throw new Error('no friend')
+    await phone.store.set('friends', [])
+    await phone.store.set('farewells', [{ id, inc, secret: friend.secret }])
+    const back = await messenger(world.network, 'rook-phone', {
+      clock,
+      lighthouse,
+      store: phone.store,
+    })
+    return { ...world, id, inc, back }
+  }
+
+  const tombs = async (side: Side, inc: string) =>
+    ((await side.store.get('shared-log')) as SharedEntry[]).filter((entry) => {
+      const op = readOp(entry)
+      return op?.kind === 'tomb' && op.inc === inc
+    })
+
+  it('ends the friendship on both devices: the farewell writes the tomb the card then meets', async () => {
+    const { clock, laptop, back, id, inc } = await phoneRemovedMika()
+    await flush(400)
+    await byMail([back, laptop], clock, 4)
+    expect(back.messenger.friends()).toEqual([])
+    expect(laptop.messenger.friends()).toEqual([])
+    expect(await tombs(back, inc)).toHaveLength(1)
+    expect(await tombs(laptop, inc)).toHaveLength(1)
+    expect(await laptop.store.get(`log:${id}`)).toBeUndefined()
+  })
+
+  it('is a fresh add when the friend is added again after', async () => {
+    const { clock, laptop, back, mika, id, inc } = await phoneRemovedMika()
+    await flush(400)
+    await byMail([back, laptop], clock, 4)
+    expect(laptop.messenger.friends()).toEqual([])
+    // Mika heard the farewell; she pairs with the laptop again, which is a new friendship.
+    await laptop.messenger.newInvite()
+    const invite = decodeInvite(laptop.messenger.inviteLink() ?? '')
+    if (!invite.ok) throw new Error('bad invite')
+    const opened = await mika.messenger.open(invite.value, never)
+    if (!opened.ok) throw new Error(opened.error)
+    const confirmed = opened.offer.confirm(never)
+    await flush()
+    expect(await laptop.messenger.approveAsk(only(laptop.messenger.codeAsks()).key)).toBe(true)
+    expect(await confirmed).toBe(true)
+    await flush(400)
+    await byMail([back, laptop], clock, 4)
+    const fresh = laptop.messenger.friend(id)?.inc
+    expect(fresh).toBeDefined()
+    expect(fresh).not.toBe(inc)
+    expect(back.messenger.friend(id)?.inc).toBe(fresh)
+    expect(back.messenger.friends()).toHaveLength(1)
+    expect(laptop.messenger.friends()).toHaveLength(1)
   })
 })
