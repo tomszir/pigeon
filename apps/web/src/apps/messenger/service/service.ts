@@ -2707,7 +2707,10 @@ export async function createMessenger(deps: MessengerDeps) {
     },
     /** What your devices decided on a request through a link of `id`, if anything yet. */
     decisionOn: (id: string, identity: PeerId, at: number): 'approve' | 'decline' | undefined =>
-      sharedLog.view().decisions.get(requestKey({ link: id, asker: identity, asked: at }))?.[0]
+      sharedLog
+        .view()
+        .decisions.get(requestKey({ link: id, asker: identity, asked: at }))
+        ?.find((decision) => decision.device === signer.id || devices.isOwnOther(decision.device))
         ?.kind,
     /** Looks up someone's invite link at the Lighthouses. */
     openInviteLink: (text: string): Promise<OpenedLink> =>

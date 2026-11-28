@@ -167,6 +167,9 @@ export interface SharedRequest {
 /** Requests one link tells your other devices of at most, the newest. */
 export const MAX_SHARED_REQUESTS = 20
 
+/** The most the requests of every link take in your devices' news, so it always fits a letter. */
+export const SHARED_REQUESTS_BYTES = 16_000
+
 /** A link another device of yours made, as it last said. */
 export interface OtherLink {
   readonly secret: string
@@ -797,10 +800,18 @@ export async function loadInviteLinks(deps: InviteLinksDeps) {
           return { to: view, body: { answer: 'busy' }, kept: false }
         }
         // New, or asking again after a decline: waiting for you, and shown on your other devices.
-        await updateLink(link.secret, (other) => ({
-          ...other,
-          requests: [...other.requests.filter((r) => r.identity !== sender), { ...view, replies }],
-        }))
+        // Dated by this device, later than the one it replaces, never by the asker: a decision
+        // names the request by it, so one made on an earlier request never applies to this.
+        await updateLink(link.secret, (other) => {
+          const before = other.requests.find((r) => r.identity === sender)?.at ?? 0
+          return {
+            ...other,
+            requests: [
+              ...other.requests.filter((r) => r.identity !== sender),
+              { ...view, replies, at: Math.max(now(), before + 1) },
+            ],
+          }
+        })
         deps.changed()
         return undefined
       },
@@ -1046,6 +1057,8 @@ export async function loadInviteLinks(deps: InviteLinksDeps) {
       if (closed === undefined) return
       deps.changed()
       await answerWaiting(closed)
+      // What's closed now, too, for your other devices.
+      deps.changed()
     },
 
     /** Adds whoever asked through `secret`'s link, if it still has places and time. */
@@ -1089,7 +1102,9 @@ export async function loadInviteLinks(deps: InviteLinksDeps) {
         }))
         return found
       })
-      if (request !== undefined) await answer(request, secret, { answer: 'declined' }, false)
+      if (request === undefined) return
+      deps.changed()
+      await answer(request, secret, { answer: 'declined' }, false)
     },
 
     /** Looks up someone's link: their card, checked, or why there's nothing to ask. */
@@ -1250,24 +1265,36 @@ export async function loadInviteLinks(deps: InviteLinksDeps) {
      * their cards down or claims them, and never where an asker waits for the answer.
      */
     shared(): readonly OtherLink[] {
-      return links().map((link) => ({
+      const bare = links().map((link) => ({
         secret: link.secret,
         owner: deps.signer.id,
         expires: link.expires,
         uses: link.uses,
         used: link.used,
         open: link.open,
-        requests: [...link.requests]
-          .sort((a, b) => b.at - a.at)
-          .slice(0, MAX_SHARED_REQUESTS)
-          .map(({ identity, name, fingerprint, at, state }) => ({
-            identity,
-            name: name.slice(0, MAX_HANDLE_LENGTH),
-            fingerprint,
-            at,
-            state,
-          })),
+        requests: [] as SharedRequest[],
       }))
+      // Requests within `SHARED_REQUESTS_BYTES` across every link, so the news always fits one
+      // letter: those still waiting first, then the newest; at most `MAX_SHARED_REQUESTS` a link.
+      const all = links()
+        .flatMap((link, i) => link.requests.map((request) => ({ i, request })))
+        .sort(
+          (a, b) =>
+            Number(b.request.state === 'waiting') - Number(a.request.state === 'waiting') ||
+            b.request.at - a.request.at,
+        )
+      let bytes = 0
+      for (const { i, request } of all) {
+        const into = bare[i]
+        if (into === undefined || into.requests.length >= MAX_SHARED_REQUESTS) continue
+        const { identity, name, fingerprint, at, state } = request
+        const shared = { identity, name: name.slice(0, MAX_HANDLE_LENGTH), fingerprint, at, state }
+        const size = JSON.stringify(shared).length + 1
+        if (bytes + size > SHARED_REQUESTS_BYTES) break
+        into.requests.push(shared)
+        bytes += size
+      }
+      return bare
     },
 
     /**

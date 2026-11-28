@@ -612,7 +612,7 @@ An invite link waits at the inviter's Lighthouses, so it works while the inviter
 #### Your devices and links
 
 - Only the device that made a link answers through it, and only its cards and answers count.
-- It tells your other devices its links in the self mailbox: `{ secret, owner, expires, uses, used, open, requests }`, where `requests` holds the newest 20 who asked, each `{ identity, name, fingerprint, at, state }`. Never a link's drop or claim key, and never where an asker waits for the answer. It's told again whenever a request comes or is answered.
+- It tells your other devices its links in the self mailbox: `{ secret, owner, expires, uses, used, open, requests }`, where `requests` holds who asked, each `{ identity, name, fingerprint, at, state }`: those still waiting first, then the newest, at most 20 a link and 16 KB across every link, so the news always fits one letter. `at` is when this device got the request, by its own clock, later than any request from the same person it replaces. Never a link's drop or claim key, and never where an asker waits for the answer. It's told again whenever a request comes or is answered.
 - A device shows only the links of devices on its list now.
 - Any of your devices can Add or Decline a request there, as an `approve` or `decline` entry in your shared log. Nothing is answered from it.
 - The link's maker carries decisions out, at start, after each mail check and when the log changes:

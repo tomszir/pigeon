@@ -1,6 +1,7 @@
 // Requests through a link another of your devices made: shown on every device, decided on any,
 // and carried out by the link's maker alone, once, and only for a device still on its list when
 // it acts (0062, option b).
+import { readOp, type SharedEntry } from '@pigeon/core'
 import { createMemoryNetwork, flush } from '@pigeon/core/testing'
 import { describe, expect, it } from 'vitest'
 import type { Clock } from '../../../platform/clock/clock.ts'
@@ -112,9 +113,15 @@ describe('a request through a link another of your devices made', () => {
     await flush(400)
     lighthouse.down(false)
     await rounds([tablet, back], clock)
-    // The approval did reach it: only the removal stops it.
+    // The approval did reach it: only the removal stops it, and no device shows it as made.
+    const held = (await back.store.get('shared-log')) as SharedEntry[]
+    expect(
+      held.some(
+        (entry) => entry.device === phone.messenger.device && readOp(entry)?.kind === 'approve',
+      ),
+    ).toBe(true)
     const id = only(tablet.messenger.inviteLinksElsewhere()).id as string
-    expect(back.messenger.decisionOn(id, request.identity, request.at)).toBe('approve')
+    expect(back.messenger.decisionOn(id, request.identity, request.at)).toBeUndefined()
     const kept = only(back.messenger.inviteLinks())
     expect(only(kept.requests).state).toBe('waiting')
     await mika.messenger.checkMail()
