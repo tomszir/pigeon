@@ -2,7 +2,7 @@
 
 A connected Pigeon can ask a Lighthouse to answer one held request as soon as something is put under tags it names, so mail between people who are both connected arrives in seconds, while the mail check stays the only way mail is fetched.
 
-- Status: accepted; amended by ADR-0063 (removed): waits count against their range by tags rather than by connections, waits heard from alone count, and a Pigeon waits only after a look that read its Lighthouse to the end. Not built yet; docs/lighthouse.md, docs/protocol.md and docs/threat-model.md change with the code
+- Status: accepted; amended by ADR-0063 (removed): waits count against their range by tags rather than by connections, waits heard from alone count, and a Pigeon waits only after a look that read its Lighthouse to the end; amended by [0068](0068-notifications-while-pigeon-is-closed.md): a Lighthouse writes down a tag set, 14 days of tag prints with a push subscription, for a device that opted in (a wait itself is still never written). Not built yet; docs/lighthouse.md, docs/protocol.md and docs/threat-model.md change with the code
 - Date: 2026-11-26
 
 ## Context
