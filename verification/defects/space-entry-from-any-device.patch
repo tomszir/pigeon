@@ -1,0 +1,39 @@
+defect: a space chain entry counts when any device on the owner's list signed it, not only its epoch's writer (ADR-0067 option B)
+test: packages/core src/spaces/space.test.ts
+expect: takes entries only from the writer of their own epoch
+
+diff --git a/packages/core/src/spaces/space.ts b/packages/core/src/spaces/space.ts
+index d376d14..d4fa967 100644
+--- a/packages/core/src/spaces/space.ts
++++ b/packages/core/src/spaces/space.ts
+@@ -117,6 +117,12 @@ export const emptySpace = (space: string, owner: PeerId): Space => ({
+   tombs: [],
+ })
+ 
++async function signedByAnyDevice(crypto: Crypto, log: DeviceLog, entry: SpaceEntry) {
++  for (const device of everDevices(log))
++    if (await verifySpaceEntry(crypto, device, entry)) return true
++  return false
++}
++
+ /** Who writes each epoch of the owner's log this device holds. */
+ function epochWriters(log: DeviceLog): ReadonlyMap<number, PeerId> {
+   const out = new Map<number, PeerId>()
+@@ -172,7 +178,7 @@ async function readTree(crypto: Crypto, space: Space, log: DeviceLog | undefined
+     const key = sigKey(entry.sig)
+     const prev = entry.prev === '' ? '' : sigKey(entry.prev)
+     if (writer === undefined || key === undefined || prev === undefined || nodes.has(key)) continue
+-    if (!(await verifySpaceEntry(crypto, writer, entry))) continue
++    if (!(await signedByAnyDevice(crypto, log, entry))) continue
+     nodes.set(key, { entry, key, prev, children: [], valid: false, reach: new Set() })
+   }
+   const roots: Node[] = []
+@@ -408,7 +414,7 @@ export async function mergeSpace(
+     const key = sigKey(entry.sig)
+     if (writer === undefined || key === undefined || held.has(key)) continue
+     if ((perEpoch.get(entry.epoch) ?? 0) >= MAX_SPACE_ENTRIES) continue
+-    if (!(await verifySpaceEntry(crypto, writer, entry))) continue
++    if (ownerLog === undefined || !(await signedByAnyDevice(crypto, ownerLog, entry))) continue
+     held.add(key)
+     perEpoch.set(entry.epoch, (perEpoch.get(entry.epoch) ?? 0) + 1)
+     entries.push(entry)

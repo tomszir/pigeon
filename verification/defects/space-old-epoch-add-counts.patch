@@ -1,0 +1,19 @@
+defect: after an owner recovery the group doesn't wait for the new writer's pin, so an add the old writer signs after the recovery counts
+test: packages/core src/spaces/space.test.ts
+expect: an old writer's add counts for nothing
+
+diff --git a/packages/core/src/spaces/space.ts b/packages/core/src/spaces/space.ts
+index d376d14..9d708e8 100644
+--- a/packages/core/src/spaces/space.ts
++++ b/packages/core/src/spaces/space.ts
+@@ -290,7 +290,9 @@ function cutsOf(tombs: readonly SpaceTomb[], live: ReadonlySet<PeerId>) {
+ /** What a group shows on this device, from what it holds and the device logs it holds. */
+ export async function spaceView(crypto: Crypto, space: Space, logs: SpaceLogs): Promise<SpaceView> {
+   const tree = await readTree(crypto, space, logs.get(space.owner))
+-  const chain = chainTo(tree, tree.epoch).map((node) => node.entry)
++  const held = [...tree.nodes.values()].filter((node) => node.valid)
++  const newest = Math.max(-1, ...held.map((node) => node.entry.epoch))
++  const chain = chainTo(tree, newest).map((node) => node.entry)
+   const tombs = await countingTombs(crypto, space, logs)
+   const ended = new Set(tombs.map((tomb) => incKey(tomb.member, tomb.inc)))
+   const members = new Map<PeerId, SpaceMember>()
