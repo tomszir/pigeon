@@ -14,7 +14,8 @@
       "!apps/web/src/icons",
       "!apps/web/src/fonts",
       "!packages/core/src/testing/wycheproof",
-      "!apps/web/src/apps/**/*.html"
+      "!apps/web/src/apps/**/*.html",
+      "!**/*.golden.json"
     ]
   },
   "formatter": {
