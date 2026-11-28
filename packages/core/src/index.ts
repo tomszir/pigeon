@@ -379,6 +379,52 @@ export {
   syncCounts,
 } from './shared-log/sync.ts'
 export type {
+  MemberStatus,
+  Space,
+  SpaceLogs,
+  SpaceMember,
+  SpaceStatus,
+  SpaceView,
+  SpaceWrite,
+  SpaceWriteError,
+  SpaceWritten,
+} from './spaces/space.ts'
+export {
+  appendSpaceEntry,
+  chatCounts,
+  emptySpace,
+  memberStatus,
+  mergeSpace,
+  openSpace,
+  secretHolds,
+  signSpaceTomb,
+  spaceView,
+} from './spaces/space.ts'
+export type {
+  SpaceChange,
+  SpaceEntry,
+  SpaceEntryKind,
+  SpaceTomb,
+  UnsignedSpaceEntry,
+  UnsignedSpaceTomb,
+} from './spaces/space-entry.ts'
+export {
+  isSpaceEntry,
+  isSpaceId,
+  isSpaceTomb,
+  MAX_SPACE_ENTRIES,
+  MAX_SPACE_MEMBERS,
+  MAX_SPACE_NAME_LENGTH,
+  MAX_SPACE_TOMBS,
+  MAX_TOMB_DEVICES,
+  SPACE_ENTRY_CONTEXT,
+  SPACE_ID_BYTES,
+  SPACE_SECRET_BYTES,
+  SPACE_TOMB_CONTEXT,
+  secretCheck,
+  spaceIdOf,
+} from './spaces/space-entry.ts'
+export type {
   ChannelBinding,
   ConnectionId,
   JoinOptions,

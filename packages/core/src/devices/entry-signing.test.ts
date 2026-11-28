@@ -1,10 +1,17 @@
-// Checks that chat and device-log entries sign canonical domain-separated bytes, reject replays
+// Checks that chat, device-log and space entries and space tombs sign canonical domain-separated bytes, reject replays
 // across chats/epochs/kinds, tampered fields, or untyped bytes.
 import { describe, expect, it } from 'vitest'
 import { appendMessage, emptyLog, verifyEntry } from '../chat/chat-log.ts'
 import { base32Encode, utf8Decode } from '../encoding/bytes.ts'
 import { canonicalBytes, type Json } from '../encoding/canonical.ts'
 import type { Signer } from '../identity/crypto.ts'
+import { appendSpaceEntry, emptySpace, openSpace, signSpaceTomb } from '../spaces/space.ts'
+import {
+  type SpaceEntry,
+  type SpaceTomb,
+  verifySpaceEntry,
+  verifySpaceTomb,
+} from '../spaces/space-entry.ts'
 import { fakeCrypto, fakeSigner } from '../testing/testing.ts'
 import {
   appendDeviceEntry,
@@ -228,5 +235,101 @@ describe('entry signing', () => {
       )
       expect(await verifyDeviceLog(fakeCrypto, removed.log)).toBe(true)
     }
+  })
+
+  it('signs space entries and tombs saying what they are, for one space, owner and epoch', async () => {
+    const nonce = base32Encode(new Uint8Array(16).fill(1))
+    const secret = new Uint8Array(32).fill(2)
+    const other = base32Encode(new Uint8Array(16).fill(3))
+    const member = fakeSigner('member')
+    for (const epoch of [0, 1] as const) {
+      const base = await baseLog(epoch)
+      const logs = new Map([[identity.id, base]])
+      const rec = recording(writerOf(epoch))
+      const opened = await openSpace(
+        fakeCrypto,
+        base,
+        rec.signer,
+        { nonce, name: 'Club', secret },
+        AT,
+      )
+      if (!opened.ok) throw new Error(opened.error)
+      const open = opened.value.entry
+      const added = await appendSpaceEntry(
+        fakeCrypto,
+        opened.value.space,
+        logs,
+        rec.signer,
+        { kind: 'add', member: member.id, inc: other, name: 'Member' },
+        AT + 1,
+      )
+      if (!added.ok) throw new Error(added.error)
+      const entry = added.value.entry
+      const fields: Record<string, Json> = {
+        space: entry.space,
+        owner: identity.id,
+        epoch,
+        seq: 2,
+        prev: open.sig,
+        kind: 'add',
+        member: member.id,
+        inc: other,
+        name: 'Member',
+        at: AT + 1,
+      }
+      expect(rec.last()).toBe(decodeText(canonicalBytes({ v: 'pigeon/space-entry/v1', ...fields })))
+      const writer = writerOf(epoch).id
+      const holds = (sig: string) =>
+        verifySpaceEntry(fakeCrypto, writer, { ...entry, sig } as SpaceEntry)
+      expect(await holds(entry.sig)).toBe(true)
+      // Untyped, as another kind, for another space, owner or epoch, or tampered: refused.
+      for (const bad of [
+        canonicalBytes(fields),
+        canonicalBytes({ v: 'pigeon/device-entry/v1', ...fields }),
+        canonicalBytes({ v: 'pigeon/space-tomb/v1', ...fields }),
+        canonicalBytes({ v: 'pigeon/space-entry/v1', ...fields, space: other }),
+        canonicalBytes({ v: 'pigeon/space-entry/v1', ...fields, owner: author.id }),
+        canonicalBytes({ v: 'pigeon/space-entry/v1', ...fields, epoch: epoch === 0 ? 1 : 0 }),
+        canonicalBytes({ v: 'pigeon/space-entry/v1', ...fields, member: author.id }),
+      ])
+        expect(await holds(base32Encode(await writerOf(epoch).sign(bad)))).toBe(false)
+      // An entry signed for one group doesn't hold for another, or for one epoch in another.
+      expect(await verifySpaceEntry(fakeCrypto, writer, { ...entry, space: other })).toBe(false)
+      expect(await verifySpaceEntry(fakeCrypto, writer, { ...entry, epoch: epoch + 1 })).toBe(false)
+    }
+
+    const space = emptySpace(base32Encode(new Uint8Array(16).fill(4)), identity.id)
+    const rec = recording(device)
+    const inc = base32Encode(new Uint8Array(16).fill(5))
+    const upto = { [member.id]: 3 }
+    const tomb = await signSpaceTomb(
+      rec.signer,
+      space,
+      { member: member.id, inc, by: identity.id, upto },
+      AT,
+    )
+    if (tomb === undefined) throw new Error('no tomb')
+    const fields: Record<string, Json> = {
+      space: space.space,
+      member: member.id,
+      inc,
+      by: identity.id,
+      device: device.id,
+      upto,
+      at: AT,
+    }
+    expect(rec.last()).toBe(decodeText(canonicalBytes({ v: 'pigeon/space-tomb/v1', ...fields })))
+    const holds = (sig: string) => verifySpaceTomb(fakeCrypto, { ...tomb, sig } as SpaceTomb)
+    expect(await holds(tomb.sig)).toBe(true)
+    for (const bad of [
+      canonicalBytes(fields),
+      canonicalBytes({ v: 'pigeon/space-entry/v1', ...fields }),
+      canonicalBytes({ v: 'pigeon/device-entry/v1', ...fields }),
+      canonicalBytes({ v: 'pigeon/space-tomb/v1', ...fields, space: other }),
+      canonicalBytes({ v: 'pigeon/space-tomb/v1', ...fields, upto: { [member.id]: 4 } }),
+      canonicalBytes({ v: 'pigeon/space-tomb/v1', ...fields, by: member.id }),
+    ])
+      expect(await holds(base32Encode(await device.sign(bad)))).toBe(false)
+    expect(await verifySpaceTomb(fakeCrypto, { ...tomb, space: other })).toBe(false)
   })
 })

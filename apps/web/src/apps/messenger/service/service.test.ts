@@ -193,7 +193,9 @@ describe('the Messenger service', () => {
     await flush()
     await a.messenger.remove(mikaId, { block: false })
     // Kept with the secret, so the farewell finds them in their private room.
-    expect(await a.store.get('farewells')).toEqual([{ id: mikaId, secret: expect.any(String) }])
+    expect(await a.store.get('farewells')).toEqual([
+      { id: mikaId, inc: expect.any(String), secret: expect.any(String) },
+    ])
 
     const back = await messenger(network, 'mika', { store: b.store, clock })
     await flush()
