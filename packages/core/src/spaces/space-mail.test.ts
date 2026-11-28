@@ -787,7 +787,8 @@ describe('after the review', () => {
 
   it('names device logs only by the owner’s adds, so made-up leavers take no room', async () => {
     const { held } = await group()
-    const strangers = Array.from({ length: 70 }, (_, n) => fakeSigner(`stranger ${n}`))
+    // As many as one body carries beside the three real logs: enough to fill every log slot.
+    const strangers = Array.from({ length: 61 }, (_, n) => fakeSigner(`stranger ${n}`))
     const tombs = []
     for (const stranger of strangers)
       tombs.push(
@@ -811,9 +812,20 @@ describe('after the review', () => {
         ],
       },
     }
+    expect(readSpaceMailBody(junk.body)).toBeDefined()
     const bens = (await take(held, ben, ben, [junk])).held as SpaceHeld
     expect([...bens.logs.keys()].sort()).toEqual([owner.id, ann.id, ben.id].sort())
     expect(bens.space.tombs).toEqual([])
+    // Someone the owner adds next still gets a log here.
+    const cat = fakeSigner('cat')
+    let later = await write(bens, {
+      kind: 'add',
+      member: cat.id,
+      inc: await bytes16('cat'),
+      name: 'Cat',
+    })
+    later = await mergeSpaceLog(crypto, later, emptyDeviceLog(cat.id))
+    expect(later.logs.has(cat.id)).toBe(true)
   })
 
   it('keeps device logs and sealing keys in their own fields only', async () => {
