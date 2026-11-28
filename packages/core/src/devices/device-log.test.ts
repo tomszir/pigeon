@@ -186,6 +186,11 @@ describe('an entry’s signed bytes', () => {
     ).toBe(true)
   })
 
+  it('are taken as Pigeons up to 0.8.3 signed them: no `v`, and no epoch 0', async () => {
+    const { epoch: _, ...untyped } = fields
+    expect(await verifyDeviceLog(fakeCrypto, await signedOver(untyped))).toBe(true)
+  })
+
   it('refuse a signature made for anything else, or in any other shape', async () => {
     const { epoch: _, ...untyped } = fields
     for (const value of [
@@ -193,11 +198,37 @@ describe('an entry’s signed bytes', () => {
       { v: 'pigeon/device-entry/v2', ...fields },
       { type: 'recover', ...fields },
       { v: 'pigeon/device-entry/v1', ...untyped },
-      // Untyped, as Pigeons before 0.8.4 signed them, with or without epoch 0.
-      untyped,
+      // Untyped with epoch 0 spelled out: no Pigeon ever signed that shape.
       fields,
     ])
       expect(await verifyDeviceLog(fakeCrypto, await signedOver(value))).toBe(false)
+  })
+
+  it('keeps a list begun before 0.8.4: it loads, merges into an empty one, and takes new entries (#287)', async () => {
+    // As 0.8.3 wrote it: the first device names itself, then adds the phone, both untyped.
+    const untypedEntry = async (
+      seq: number,
+      prev: string,
+      kind: DeviceEntryKind,
+      device: string,
+      name: string,
+    ) => {
+      const unsigned = { seq, prev, kind, device, name, at: seq }
+      const bytes = canonicalBytes({ identity: laptop.id, ...unsigned } as Json)
+      return { ...unsigned, sig: base32Encode(await laptop.sign(bytes)) }
+    }
+    const named = await untypedEntry(1, '', 'name', laptop.id, 'Chrome on Linux')
+    const added = await untypedEntry(2, named.sig, 'add', phone.id, 'S25+')
+    const old: DeviceLog = { ...start(), entries: [named, added] }
+    expect(await verifyDeviceLog(fakeCrypto, old)).toBe(true)
+    expect(deviceState(old).active.has(phone.id)).toBe(true)
+    // A device that read it as empty takes it from another.
+    const merged = await mergeDeviceLogs(fakeCrypto, start(), old)
+    expect(deviceState(merged).active.has(phone.id)).toBe(true)
+    // An entry signed now follows on from the old ones.
+    const renamed = await append(old, 'name', phone.id, 'Phone', 3)
+    expect(renamed.entries.length).toBe(3)
+    expect(await verifyDeviceLog(fakeCrypto, renamed)).toBe(true)
   })
 
   it('keep a chat entry’s signature from standing as a device-log entry, and the other way', async () => {

@@ -94,10 +94,13 @@ describe('entry signing', () => {
     )
     expect(await verifyEntry(fakeCrypto, 'chat-one', chat.entry)).toBe(true)
 
-    // Wrong chat room, no or wrong domain tag, or tampered field must be refused.
+    // Untyped, as signed up to 0.8.3: checked, never signed (#287).
+    const untypedSig = base32Encode(await author.sign(canonicalBytes(chatFields)))
+    expect(await verifyEntry(fakeCrypto, 'chat-one', { ...chat.entry, sig: untypedSig })).toBe(true)
+
+    // Wrong chat room, wrong domain tag, or tampered field must be refused.
     expect(await verifyEntry(fakeCrypto, 'chat-two', chat.entry)).toBe(false)
     for (const bad of [
-      canonicalBytes(chatFields),
       canonicalBytes({ v: 'pigeon/device-entry/v1', ...chatFields }),
       canonicalBytes({ v: 'pigeon/other/v1', ...chatFields }),
       canonicalBytes({ v: 'pigeon/chat-entry/v1', ...chatFields, text: 'tampered' }),
@@ -138,10 +141,16 @@ describe('entry signing', () => {
       )
       expect(await verifyDeviceLog(fakeCrypto, appended.log)).toBe(true)
 
-      // Untyped, wrong epoch, wrong kind/context, wrong identity, or tampered fields: refused.
+      // Untyped, as signed up to 0.8.3 (no epoch 0): checked, never signed (#287).
+      const untyped = canonicalBytes(epoch === 0 ? deviceFields : { epoch, ...deviceFields })
+      const untypedSig = base32Encode(await signer.sign(untyped))
+      expect(
+        await verifyDeviceLog(fakeCrypto, withEntries(base, [{ ...entry, sig: untypedSig }])),
+      ).toBe(true)
+
+      // Wrong epoch, wrong kind/context, wrong identity, or tampered fields: refused.
       for (const bad of [
-        canonicalBytes(epoch === 0 ? deviceFields : { epoch, ...deviceFields }),
-        canonicalBytes({ epoch, ...deviceFields }),
+        canonicalBytes({ epoch: epoch === 0 ? 1 : 0, ...deviceFields }),
         canonicalBytes({
           v: 'pigeon/device-entry/v1',
           epoch: epoch === 0 ? 1 : 0,
