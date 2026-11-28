@@ -1,0 +1,17 @@
+defect: the service worker never unsubscribes however much junk is pushed, so a hostile Lighthouse can ring a closed device without end
+test: apps/web src/sw/push-worker.test.ts
+expect: turns push off after five junk pushes
+
+diff --git i/apps/web/src/sw/push-worker.ts w/apps/web/src/sw/push-worker.ts
+index 0639757..0d2ff74 100644
+--- i/apps/web/src/sw/push-worker.ts
++++ w/apps/web/src/sw/push-worker.ts
+@@ -117,7 +117,7 @@ export async function handlePush(
+     return verdict
+   }
+   const junk = [...timesOf(await store.get(WORKER_KEYS.junk)).filter((at) => at > now - DAY), now]
+-  if (junk.length < JUNK_LIMIT) {
++  if (junk.length < JUNK_LIMIT * 100) {
+     await store.set(WORKER_KEYS.junk, junk)
+     await deps.show(noticeOf(verdict, silent))
+     return verdict

@@ -1,0 +1,20 @@
+defect: turning push on asks the browser only after awaiting, so Safari, which asks only in answer to a tap, never asks
+test: apps/web src/app/push-registration.test.ts
+expect: asks the browser before anything is awaited
+
+diff --git i/apps/web/src/apps/messenger/service/push.ts w/apps/web/src/apps/messenger/service/push.ts
+index 601c9f6..3e9e909 100644
+--- i/apps/web/src/apps/messenger/service/push.ts
++++ w/apps/web/src/apps/messenger/service/push.ts
+@@ -245,10 +245,9 @@ export function createPush(deps: PushDeps): Push {
+     turnOn() {
+       if (state().phase !== 'off' || !deps.allowed()) return Promise.resolve()
+       // Asked before anything is awaited: Safari asks only in answer to a tap.
+-      const asked = device.ask()
+       return serial(async () => {
+         await apply({ type: 'turn-on' })
+-        await apply({ type: 'answered', granted: await asked })
++        await apply({ type: 'answered', granted: await device.ask() })
+       })
+     },
+     turnOff: () => serial(() => apply({ type: 'turn-off' })),

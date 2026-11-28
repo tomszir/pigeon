@@ -1,0 +1,17 @@
+defect: every Lighthouse a device registers at gets the same drop value, so one can replace the registration at the other
+test: apps/web src/app/push-registration.test.ts
+expect: each with its own drop value
+
+diff --git i/apps/web/src/apps/messenger/service/push.ts w/apps/web/src/apps/messenger/service/push.ts
+index 601c9f6..13388a7 100644
+--- i/apps/web/src/apps/messenger/service/push.ts
++++ w/apps/web/src/apps/messenger/service/push.ts
+@@ -182,7 +182,7 @@ export function createPush(deps: PushDeps): Push {
+       // Its own drop value, kept for a renewal, so no other Lighthouse can replace this one.
+       const drop =
+         current.at.find((entry) => entry.lighthouse === address.id)?.drop ??
+-        base32Encode(deps.random(32))
++        base32Encode(new Uint8Array(32))
+       const hash = await dropHash(drop)
+       if (hash === undefined) continue
+       const answer = await client.request({

@@ -38,7 +38,12 @@ test('push while closed is off, says what it tells, and registers the worker', a
   await expect(notify).not.toBeChecked()
   await expect(network).toContainText('Off. Pigeon finds your mail when you open it.')
   // No worker until push is turned on.
-  expect(await page.evaluate(() => navigator.serviceWorker.getRegistration('/'))).toBeUndefined()
+  // Run as text in the page: this project has no DOM types.
+  const script = () =>
+    page.evaluate(
+      "navigator.serviceWorker.getRegistration('/').then((r) => r?.active?.scriptURL ?? '')",
+    )
+  expect(await script()).toBe('')
 
   await network.getByText('Notify me while Pigeon is closed').click()
   const dialog = page.getByRole('dialog', { name: 'Notify While Closed' })
@@ -47,13 +52,7 @@ test('push while closed is off, says what it tells, and registers the worker', a
   await dialog.getByRole('button', { name: 'Turn On' }).click()
   await expect(dialog).toBeHidden()
   // The worker is registered under the site's policy, whatever the push service then says.
-  await expect
-    .poll(() =>
-      page.evaluate(
-        async () => (await navigator.serviceWorker.getRegistration('/'))?.active?.scriptURL ?? '',
-      ),
-    )
-    .toMatch(/\/sw\.js$/)
+  await expect.poll(script).toMatch(/\/sw\.js$/)
   expect(refused).toEqual([])
   await context.close()
 })
