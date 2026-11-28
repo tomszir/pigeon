@@ -225,6 +225,9 @@ export const inviteLink = (base: string, code: LiveCode, fingerprint: string): s
 /** How far ahead of this device's clock another of yours may stamp a name. */
 export const PROFILE_CLOCK_SLACK_MS = 24 * 60 * 60 * 1000
 
+/** How long before a room that couldn't be joined is tried again. */
+const ROOM_RETRY_MS = 5_000
+
 /** How long a link code is shown before it lapses. */
 export const LINK_LIFETIME_MS = 10 * 60 * 1000
 
@@ -1020,34 +1023,63 @@ export async function createMessenger(deps: MessengerDeps) {
   // Where each friend is met: the pair secret's rooms.
   const places = new Map<PairSession, () => Promise<readonly PairRoomSpec[]>>()
   const syncing = new Map<PairSession, Promise<void>>()
+  /**
+   * Which session is in each room. A room is joined once: the transport refuses a second join,
+   * so a session that wants a room another holds (a farewell and a friendship back on one
+   * secret, say) goes without it until that one leaves.
+   */
+  const holders = new Map<RoomName, PairSession>()
   /** Joins the rooms `session` should be in now and leaves the rest, one change at a time. */
   function syncRooms(session: PairSession): Promise<void> {
     const place = places.get(session)
     if (place === undefined) return Promise.resolve()
+    let retry = false
     const next = (syncing.get(session) ?? Promise.resolve()).then(async () => {
       const wanted = await place()
       const have = session.rooms()
       // New rooms first, so a friend moving between them is never dropped.
-      for (const spec of wanted)
-        if (!have.includes(spec.name))
+      for (const spec of wanted) {
+        if (have.includes(spec.name) || holders.has(spec.name)) continue
+        // Taken before the join's await, so a second spec of the same name waits its turn.
+        holders.set(spec.name, session)
+        try {
           session.addRoom(
             await transport.join(
               spec.name,
               spec.password === undefined ? {} : { password: spec.password },
             ),
           )
+        } catch {
+          // Tried again shortly (the room's last holder may still be leaving it): one room that
+          // fails never stops the rest, or a start.
+          holders.delete(spec.name)
+          retry = true
+        }
+      }
       const names = new Set<RoomName>(wanted.map((spec) => spec.name))
-      for (const name of have) if (!names.has(name)) await session.removeRoom(name)
+      for (const name of have)
+        if (!names.has(name)) {
+          await session.removeRoom(name)
+          if (holders.get(name) === session) holders.delete(name)
+        }
     })
     syncing.set(
       session,
       next.catch(() => undefined),
     )
+    void next
+      .then(async () => {
+        if (!retry) return
+        await clock.sleep(ROOM_RETRY_MS)
+        if (!closed && places.has(session)) await syncRooms(session)
+      })
+      .catch(() => undefined)
     return next
   }
   const forget = (session: PairSession) => {
     places.delete(session)
     syncing.delete(session)
+    for (const [name, holder] of holders) if (holder === session) holders.delete(name)
   }
 
   const handlers: {
@@ -1101,6 +1133,7 @@ export async function createMessenger(deps: MessengerDeps) {
       void saveFriends()
       const session = sessions.get(id)
       sessions.delete(id)
+      if (session !== undefined) forget(session)
       void session?.close()
       const view = friend(id)
       if (view !== undefined) events.onUnfriended?.(view)

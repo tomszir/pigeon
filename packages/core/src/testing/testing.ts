@@ -170,13 +170,19 @@ export interface MemoryNetwork {
  * a certificate of its own, as a browser's does, unless the transport was made with one
  * `certificate` for all of them, as an attacker relaying between connections would.
  */
-export function createMemoryNetwork(): MemoryNetwork {
+export function createMemoryNetwork(
+  options: {
+    /** Refuse a second join of a room this transport is in, as Trystero does. */
+    readonly oneJoinPerRoom?: boolean
+  } = {},
+): MemoryNetwork {
   /** Keyed by name and password. */
   const rooms = new Map<string, Map<ConnectionId, Member>>()
   /** Every join, as the relays would see it. */
   const joins: { readonly name: RoomName; readonly options: JoinOptions }[] = []
   const key = (name: RoomName, password: string | undefined) => `${name}\u0000${password ?? ''}`
   let nextConnection = 0
+  const strict = options.oneJoinPerRoom === true
   networks += 1
   const networkId = networks
   const later = (run: () => void) => void Promise.resolve().then(run)
@@ -197,6 +203,8 @@ export function createMemoryNetwork(): MemoryNetwork {
 
     return {
       async join(name: RoomName, options: JoinOptions = {}): Promise<Room> {
+        if (strict && [...joined.keys()].some((at) => at.startsWith(`${name}\u0000`)))
+          throw new Error(`already joined room "${name}"`)
         joins.push({ name, options })
         const at = key(name, options.password)
         nextConnection += 1
