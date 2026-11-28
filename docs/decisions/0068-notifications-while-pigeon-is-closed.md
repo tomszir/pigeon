@@ -2,7 +2,7 @@
 
 An opt-in Web Push, in which a device registers one push subscription at up to two of its own Lighthouses together with its tags for the next 14 days, and each put under one of them carries a small sealed "bell" that the Lighthouse relays as the push payload and the device's service worker opens to say who wrote.
 
-- Status: proposed. Adds no dependency. Needs the maintainer's approval for what touches the crypto boundary (see Decision, "Keys and libraries")
+- Status: accepted. Amends [0055](0055-waiting-for-mail-at-a-lighthouse.md): a Lighthouse writes down a tag set, for a registered push subscription only. Adds no dependency
 - Date: 2026-11-28
 
 ## Context
@@ -33,7 +33,7 @@ Constraints:
 - **What the push service sees.** The payload is encrypted to keys the browser holds ([RFC 8291](https://www.rfc-editor.org/rfc/rfc8291)). It "will see which application server is talking to which user agent", and "the timing and length of communication cannot be hidden" ([RFC 8291](https://www.rfc-editor.org/rfc/rfc8291), [Push API §4](https://www.w3.org/TR/push-api/)). Padding hides length.
 - **Limits.** A push service need not take more than 4096 octets ([RFC 8291](https://www.rfc-editor.org/rfc/rfc8291)). Subscriptions expire, and the browser says so by `pushsubscriptionchange` ([Push API §3.4](https://www.w3.org/TR/push-api/)).
 
-Not checked: Apple's developer page on web push and Mozilla's support article didn't load, and Chrome's push host and the desktop browsers' behaviour with the browser quit weren't read. The first build repeats these on a real iPhone, an Android phone and a desktop, as its acceptance test.
+Not checked, and made by the build on real devices (see Checks the build must make): Apple's developer page on web push and Mozilla's support article didn't load, and Chrome's push host and the desktop browsers' behaviour with the browser quit weren't read.
 
 ## Options
 
@@ -92,7 +92,7 @@ Not checked: Apple's developer page on web push and Mozilla's support article di
 - **Where.** At up to two Lighthouses on the device's own list that take it, never at one a friend or a link named. Two give a push one down Lighthouse doesn't stop. A put goes to every Lighthouse on the list, so each puts the push through its own registration, and a device can get both. Both carry the same bell, and the worker shows them as one.
 - **When.** After a look that read its Lighthouse to the end, with push on and relay-only off, and again when under half the 14 days remain. A device that stays closed 14 days stops getting pushes, and finds its mail when opened.
 - **An open Pigeon may be pushed too.** A Lighthouse can't tell which connection belongs to a subscription, since a wait is sent again on every new connection. So a device with Pigeon on screen can get a push. The worker shows it without sound when one of Pigeon's windows is visible (still shown, as the platforms require), and closes notifications for a chat when it is opened.
-- **Stored.** In the Lighthouse's SQLite: the endpoint, its `p256dh` and `auth`, the 14 tokens, the drop hash, the expiry and the tag prints. This is the exception to "a connection's tag set is never written down" in 0055 and to docs/lighthouse.md's "no names, identities, device keys, or IP addresses are written to SQLite", and the reason a record is needed. A leaked store lets someone push to those endpoints until each device's last token ends, and the device unsubscribes after five junk pushes. Nothing else about a device is kept.
+- **Stored.** In the Lighthouse's SQLite: the endpoint, its `p256dh` and `auth`, the 14 tokens, the drop hash, the expiry and the tag prints. This amends "a connection's tag set is never written down" in 0055 and docs/lighthouse.md's "no names, identities, device keys, or IP addresses are written to SQLite", and the reason a record is needed. A leaked store lets someone push to those endpoints until each device's last token ends, and the device unsubscribes after five junk pushes. Nothing else about a device is kept.
 
 ### The put and the bell
 
@@ -153,12 +153,25 @@ Not checked: Apple's developer page on web push and Mozilla's support article di
 
 ### What push needs from the shared-spaces record
 
-Membership and room design are that record's to decide (#299). This one needs four things from it:
+Membership and room design are that record's to decide (#299). This one needs three things from it, and accepts a fourth behaviour:
 
 1. **Tags computable ahead.** Every tag a letter for a device can arrive under is a function of a secret the device holds and a UTC date, for at least 14 days, with no state that only a running Pigeon gets. Per-member tags between members who aren't friends have to meet this.
 2. **One blob per recipient, with that member's bell.** [0066](0066-letters-and-groups-through-per-device-sessions.md)'s shape already has it. A bell is sealed to the same devices as its blob.
 3. **An id the worker can name.** Each space has an id and a shown name the page can put in the worker's table, and a member's devices are on the list the table holds.
-4. **Changes the device hears of late.** A member added or a secret replaced while the phone is closed leaves its registered tags stale until it next opens. That is accepted: the look finds the mail, and the registration is renewed then.
+
+- **Accepted, not needed: changes the device hears of late.** A member added or a secret replaced while the phone is closed leaves its registered tags stale until it next opens. That is accepted: the look finds the mail, and the registration is renewed then.
+
+### Checks the build must make
+
+Each is tried on a real iPhone (Home Screen app), an Android phone with Chrome, and a desktop, before push ships. A failure sends this record back for amendment: nothing is worked around in code first.
+
+| Check                                                                                                                                                              | If it fails                                                                                                                                     |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| Each push service (Apple, Google, Mozilla, and Microsoft for Edge) accepts a VAPID token signed up to 13 days before it is used, with the `exp` and `sub` it needs | Option 3 or another way of keeping the end of a registration is reconsidered, with the maintainer's approval for any key that leaves the device |
+| Which push host Chrome subscriptions use, so the Lighthouse's allowlist names it                                                                                   | The allowlist is corrected before registration is offered on Chrome                                                                             |
+| Whether a push arrives with the whole desktop browser quit, for Chrome, Edge and Firefox                                                                           | The record says which desktops get it. Phones are unaffected                                                                                    |
+| The worker's checks, notification `tag` replacement, and revocation behaviour on iPhone: a bell that opens, a junk push, a repeat                                  | The worker's rules are changed here before they are built                                                                                       |
+| The RFC 8291 payload the Lighthouse builds, against the RFC's test vector and the three services                                                                   | Not shipped until it passes                                                                                                                     |
 
 ### Keys and libraries
 
@@ -168,7 +181,7 @@ Membership and room design are that record's to decide (#299). This one needs fo
   - The worker opens HPKE with `@hpke/core`, already a dependency, and verifies Ed25519 with WebCrypto.
   - The browser does RFC 8291's decrypt.
   - The `web-push` package was ruled out (below).
-- **For the maintainer to approve** (crypto boundary, per AGENTS.md):
+- **Approved by the maintainer** (crypto boundary, per AGENTS.md):
   - `mail:bell`, a new letter kind in the non-message mail 0050 and 0066 keep on HPKE
   - the Lighthouse encrypting push payloads, a standard construction (RFC 8291) on `node:crypto`'s primitives
   - a non-extractable P-256 push key signing tokens ahead of their use
