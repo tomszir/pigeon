@@ -61,6 +61,8 @@ export interface LinkRequest {
   readonly device: PeerId
   /** Its fingerprint, which the new device shows too. */
   readonly fingerprint: string
+  /** Its sealing key, checked as signed by it and one mail can be sealed to. */
+  readonly sealing: SealingKey
   /** The new device is still there and the code still open, so `accept` can reach it. */
   alive(): boolean
   /**
@@ -171,6 +173,7 @@ export async function hostLink(options: HostLinkOptions): Promise<() => Promise<
       options.onRequest({
         device: run.device,
         fingerprint: print,
+        sealing,
         alive,
         refuse() {
           if (!alive() || showing !== keyOf(run.connection)) return

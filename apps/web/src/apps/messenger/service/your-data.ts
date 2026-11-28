@@ -47,6 +47,11 @@ export interface YourDataDeps {
   readonly profile: () => Profile
   readonly settings: () => MessengerSettings
   readonly friends: () => readonly FriendView[]
+  /**
+   * Friend records set aside as unreadable here, exactly as stored: a device linked from this one
+   * gets them too, to read if it's a newer Pigeon, or to set aside and count in turn.
+   */
+  readonly asideFriends?: (() => readonly unknown[]) | undefined
   readonly blocked: () => readonly BlockedRecord[]
   readonly isBlocked: (id: PeerId) => boolean
   /** Stops every session and room, so nothing writes over an import being merged. */
@@ -77,7 +82,10 @@ export function createYourData(deps: YourDataDeps): YourData {
   }
 
   /** What a new device needs to be you: who you are, your devices, friends and settings. */
-  const bundle = (): Json =>
+  const bundle = (): Json => bundleOf(true)
+
+  /** The bundle, with the records set aside here or without (an export file has none). */
+  const bundleOf = (aside: boolean): Json =>
     ({
       self,
       deviceLog: devices.own(),
@@ -88,31 +96,33 @@ export function createYourData(deps: YourDataDeps): YourData {
       // hears the old secret's mail and settles with the rest.
       ...selfReplacingField(),
       profile: profile(),
-      friends: friendList().map(
-        ({
-          id,
-          handle,
-          addedAt,
-          inc,
-          petname,
-          mutedUntil,
-          secret,
-          sealed,
-          replacing,
-          prior,
-          renew,
-          begun,
-        }) => ({
-          id,
-          handle,
-          addedAt,
-          ...(inc === undefined ? {} : { inc }),
-          ...(petname === undefined ? {} : { petname }),
-          ...(mutedUntil === undefined ? {} : { mutedUntil }),
-          ...(secret === undefined ? {} : { secret }),
-          ...secretFlags({ sealed, replacing, prior, renew, begun }),
-        }),
-      ),
+      friends: friendList()
+        .map(
+          ({
+            id,
+            handle,
+            addedAt,
+            inc,
+            petname,
+            mutedUntil,
+            secret,
+            sealed,
+            replacing,
+            prior,
+            renew,
+            begun,
+          }) => ({
+            id,
+            handle,
+            addedAt,
+            ...(inc === undefined ? {} : { inc }),
+            ...(petname === undefined ? {} : { petname }),
+            ...(mutedUntil === undefined ? {} : { mutedUntil }),
+            ...(secret === undefined ? {} : { secret }),
+            ...secretFlags({ sealed, replacing, prior, renew, begun }),
+          }),
+        )
+        .concat((aside ? (deps.asideFriends?.() ?? []) : []) as never[]),
       blocked: blocked(),
       friendDevices: Object.fromEntries(
         friendList()
@@ -133,7 +143,7 @@ export function createYourData(deps: YourDataDeps): YourData {
       selfPrior: _prior,
       selfSealed: _sealed,
       ...data
-    } = bundle() as Record<string, unknown>
+    } = bundleOf(false) as Record<string, unknown>
     return {
       kind: EXPORT_KIND,
       v: 1,

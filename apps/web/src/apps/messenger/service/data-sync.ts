@@ -47,7 +47,10 @@ export interface DataSyncDeps {
    * Removes a friend here: with a farewell to them unless `quiet`, when another device of yours
    * ended the friendship and has said it.
    */
-  readonly removeFriend: (id: PeerId, options: { block: boolean; quiet?: boolean }) => Promise<void>
+  readonly removeFriend: (
+    id: PeerId,
+    options: { block: boolean; quiet?: boolean; keepChat?: boolean },
+  ) => Promise<void>
   readonly relayOnly: () => boolean
   readonly setRelayOnly: (relayOnly: boolean) => Promise<void>
 }
@@ -78,7 +81,9 @@ export function createDataSync(deps: DataSyncDeps) {
       const live = inc !== undefined && view.friendships.has(inc)
       const blocked = view.blocked.has(record.id) && !live
       if ((inc !== undefined && view.ended.has(inc)) || blocked) {
-        await deps.removeFriend(record.id, { block: false, quiet: true })
+        // Paired again on another device: this friendship ends, the chat waits for the new one.
+        const again = !blocked && view.shown.has(record.id)
+        await deps.removeFriend(record.id, { block: false, quiet: true, keepChat: again })
         continue
       }
       if (view.said.has(`pet:${record.id}`)) {

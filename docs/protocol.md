@@ -103,7 +103,7 @@ One person can use Pigeon on several devices.
   - an old copy that would undo a recovery you've seen
   - a device (a stolen first device, say) speaking for itself when your copy says a recovery took it off
 - A friend who keeps a log with epochs sends it back to its owner in their pair room. A recovered device gets its whole log from the first friend it pairs with again.
-- That friend already knows them, so re-pairing keeps the chat and petname, takes the new pair secret and moves to its rooms.
+- That friend already knows them, so re-pairing keeps the chat and petname, takes the new pair secret and moves to its rooms. It's a new friendship in your shared log (a new incarnation), so an unfriend another of your devices made before hearing of it ends only the old one. A device that ends the old one keeps the chat for the new one's card.
 
 ### Devices in pair rooms
 
@@ -138,9 +138,12 @@ Linking is in person, from the device that writes your list (the first device, u
 - Confirming signs `add` and sends `link-accept` with a bundle sealed to that key:
   - Refused beforehand, with nothing signed, when it wouldn't fit one sealed letter (44 KB).
   - Nothing is signed for a device that has already left. One that leaves after the `add` stays on the list, to be handed everything if linked again or removed in My Devices (a removal is final).
-  - The bundle holds the identity, device log, self secret, profile, friends (with pair secrets), blocked list and friends' device logs. Chats catch up through pair rooms.
+  - The bundle holds the identity, device log, self secret, profile, friends (with pair secrets), blocked list and friends' device logs. Chats catch up through pair rooms and history pages.
+  - It also holds the friend records the linking device set aside as unreadable, exactly as stored, for the new device to read if it's a newer Pigeon, or set aside in turn. An export file holds none.
+- The linking device keeps the new device's sealing key from its checked `link-request`, so self mail reaches it before the two ever meet.
 - The new device keeps it all and restarts as that identity.
-  - It reads friends one by one, held to the import rules. A record it can't read (from a newer Pigeon, say) or with a name or petname over 32 characters is kept aside and counted.
+  - It reads friends, and blocked people, one by one, held to the import rules. A record it can't read (from a newer Pigeon, say) or with a name or petname over 32 characters is kept aside and counted.
+  - What it sets aside replaces whatever it had set aside before, and is kept before the records it can read.
   - Every other friend comes through with only the fields described here.
 - After linking:
   - Device log, name and personal message stay in sync through the self room and the self mailbox.
