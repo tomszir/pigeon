@@ -19,6 +19,10 @@
 // |     | Show Names off                                                                | plain                      | no   |
 // |     | otherwise                                                                     | the space's name           | no   |
 //
+// A group's entry in the table also names who each of its devices writes as (#314), so a named
+// notice says "Toms wrote" with the group's name. The writer comes from the table by the signing
+// device, never from the bell.
+//
 // Plain is "Pigeon: new mail" (or "Someone asked to be friends" for an invite), and a
 // notification's tag is the space's id, or for an invite the asker's identity, so a repeat
 // replaces what it showed.
@@ -58,6 +62,11 @@ export type Ring =
 export interface BellSpace {
   readonly name: string
   readonly devices: readonly PeerId[]
+  /**
+   * A group's: the name each of `devices` writes as, its member's (#314). None for a friend's
+   * chat, whose `name` is already who wrote.
+   */
+  readonly writers?: ReadonlyMap<PeerId, string>
 }
 
 /** What the worker checks a push against. */
@@ -93,6 +102,11 @@ export type BellVerdict =
       readonly show: 'name'
       /** The space's own name from the table, never from the bell. */
       readonly name: string
+      /**
+       * In a group: who wrote, by the signing device's entry in the table (#314), or '' when it
+       * names none. None for a friend's chat, whose `name` is who wrote.
+       */
+      readonly writer?: string
       readonly tag: string
       readonly key: string
       readonly repeat: boolean
@@ -220,5 +234,12 @@ async function verdictOf(
   const space = context.spaces.get(ring.space)
   if (space === undefined || !space.devices.includes(letter.from)) return plain('unknown')
   if (!context.names) return plain('names-off')
-  return { show: 'name', name: space.name, tag, key, repeat }
+  return {
+    show: 'name',
+    name: space.name,
+    ...(space.writers === undefined ? {} : { writer: space.writers.get(letter.from) ?? '' }),
+    tag,
+    key,
+    repeat,
+  }
 }
