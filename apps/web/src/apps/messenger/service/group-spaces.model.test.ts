@@ -1,0 +1,580 @@
+// Model-based test of group spaces in the Messenger (#309, ADR-0067), written before the code.
+// Each run plays a random history over a group's member devices, each one a whole
+// `createGroupSpaces` with its own store, its own transport on one memory network (space rooms)
+// and its mail at one fake Lighthouse: the owner's writer adds, renames and rekeys; any owner
+// device removes; members leave; members link and remove devices; the owner recovers, onto a
+// device that held the group or onto a new one; devices go offline for minutes or for weeks; and
+// a Lighthouse drops puts for a while.
+//
+// The fake Lighthouse keeps a cursor per device, as a real one does: mail under a tag a device
+// didn't ask for when it looked is never listed to it again. A letter is listed only to the
+// devices it was sealed to, and kept 30 days.
+//
+// Checked at every step:
+// - A removed member's devices, and devices taken off a member's list, never hold a secret the
+//   writer made after it knew of the removal (b).
+// - Every `mail:space` letter sealed under a space `gen` goes under one that every device of that
+//   member the sender has heard from holds (c).
+// - A device whose view of the group waits after an owner recovery joins no room for it and
+//   sends no chat (d).
+// At the end, with everyone online and nothing more happening, every active device of every live
+// member holds the group as the writer does: status, chain head, members, name, and the newest
+// secret (a).
+import {
+  appendDeviceEntry,
+  base32Encode,
+  bindSealingKey,
+  type DeviceLog,
+  deviceLogHead,
+  deviceState,
+  emptyDeviceLog,
+  heldView,
+  type PeerId,
+  recoverDeviceLog,
+  type SealingKey,
+  type Signer,
+  type SpaceMailIn,
+  setRecoveryKey,
+} from '@pigeon/core'
+import {
+  createMemoryNetwork,
+  fakeCrypto,
+  fakeSealCrypto,
+  fakeSigner,
+  flush,
+} from '@pigeon/core/testing'
+import { describe, expect, it } from 'vitest'
+import { createMemoryStore } from '../../../platform/storage/memory-storage.ts'
+import { fakeClock } from '../testing/messengers.ts'
+import { createGroupSpaces, type GroupLetter, type GroupSpaces } from './group-spaces.ts'
+import { createRoomPlaces } from './rooms.ts'
+import { createSpaces } from './spaces.ts'
+
+const crypto = fakeCrypto
+const seal = fakeSealCrypto(3)
+const MINUTE = 60 * 1000
+const DAY = 24 * 60 * MINUTE
+const LIGHTHOUSE = { id: fakeSigner('lighthouse').id, name: 'Lighthouse', url: 'wss://l.test/' }
+
+/** A small seeded generator, so a failing run says its seed and plays again the same. */
+function prng(seed: number) {
+  let a = seed >>> 0
+  const next = () => {
+    a = (a + 0x6d2b79f5) >>> 0
+    let t = a
+    t = Math.imul(t ^ (t >>> 15), t | 1)
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+  return {
+    next,
+    int: (n: number) => Math.floor(next() * n),
+    pick: <T>(list: readonly T[]): T | undefined =>
+      list.length === 0 ? undefined : list[Math.floor(next() * list.length)],
+    chance: (p: number) => next() < p,
+  }
+}
+
+interface Sim {
+  readonly name: string
+  readonly person: Person
+  readonly signer: Signer
+  readonly key: SealingKey
+  readonly engine: GroupSpaces
+  readonly transport: ReturnType<ReturnType<typeof createMemoryNetwork>['transport']>
+  /** The device logs it holds: its own identity's and its friends'. */
+  readonly logs: Map<PeerId, DeviceLog>
+  online: boolean
+  /** How far it has read at the Lighthouse. */
+  cursor: number
+}
+
+interface Person {
+  readonly name: string
+  readonly first: Signer
+  /** Their device log, as their writer signed it last. */
+  log: DeviceLog
+  writer: Signer
+  readonly friends: Set<PeerId>
+  readonly devices: Sim[]
+  recoveries: number
+}
+
+interface Put {
+  readonly channel: string
+  readonly to: PeerId
+  readonly devices: readonly PeerId[]
+  readonly letter: SpaceMailIn
+  readonly at: number
+}
+
+const recoveryKey = (person: string, epoch: number) => fakeSigner(`${person} recovery ${epoch}`)
+
+async function play(seed: number, steps: number) {
+  const rand = prng(seed)
+  const clock = fakeClock(Date.parse('2026-11-24T12:00:00Z'))
+  const network = createMemoryNetwork({ oneJoinPerRoom: true })
+  const lighthouse: Put[] = []
+  let lighthouseDown = false
+  let made = 0
+  const people = new Map<PeerId, Person>()
+  const sims: Sim[] = []
+  /** Per member: secret gens the writer made after it knew they were out, until they're back. */
+  const forbidden = new Map<PeerId, Set<number>>()
+  /** Per removed device: gens the writer made after it knew of the removal. */
+  const forbiddenDevice = new Map<PeerId, Set<number>>()
+  const failures: string[] = []
+
+  const person = async (name: string, friends: readonly string[] = []): Promise<Person> => {
+    const first = fakeSigner(name)
+    const committed = await setRecoveryKey(
+      emptyDeviceLog(first.id),
+      first,
+      recoveryKey(name, 1).id,
+      clock.now(),
+    )
+    if (committed === undefined) throw new Error('no recovery key')
+    const one: Person = {
+      name,
+      first,
+      log: committed,
+      writer: first,
+      friends: new Set(friends.map((other) => fakeSigner(other).id)),
+      devices: [],
+      recoveries: 0,
+    }
+    people.set(first.id, one)
+    return one
+  }
+
+  const personOf = (id: PeerId) => people.get(id) as Person
+  const simOf = (device: PeerId) => sims.find((sim) => sim.signer.id === device)
+  const active = (p: Person) =>
+    p.devices.filter((sim) => deviceState(p.log).active.has(sim.signer.id))
+
+  async function device(p: Person, signer: Signer): Promise<Sim> {
+    const key = await bindSealingKey(signer, seal.sealer(signer.id))
+    const store = createMemoryStore()
+    const transport = network.transport()
+    const logs = new Map<PeerId, DeviceLog>([[p.first.id, p.log]])
+    for (const friend of p.friends) logs.set(friend, personOf(friend).log)
+    // biome-ignore lint/style/useConst: the engine's deps read it once it's made
+    let sim: Sim
+    const rooms = createRoomPlaces({ transport, clock, closed: () => false })
+    const spaces = createSpaces({
+      crypto,
+      now: clock.now,
+      rooms,
+      options: () => {
+        throw new Error('no pair chats here')
+      },
+      common: () => ({
+        crypto,
+        signer,
+        handle: () => p.name,
+        presence: () => ({ status: 'online', message: '' }),
+        now: clock.now,
+        random: (length) => new Uint8Array(length).fill(++made % 251),
+        deviceLog: () => logs.get(p.first.id),
+      }),
+      onEvent: () => undefined,
+      onGroupEvent: (key, event) => engine.heard(key, event),
+      wrote: () => undefined,
+    })
+    const engine: GroupSpaces = await createGroupSpaces({
+      crypto,
+      signer,
+      self: p.first.id,
+      store,
+      now: clock.now,
+      random: (length) => {
+        made += 1
+        const bytes = new Uint8Array(length).fill(made % 251)
+        bytes[0] = made % 256
+        bytes[1] = Math.floor(made / 256) % 256
+        bytes[2] = seed % 256
+        return bytes
+      },
+      ownLog: () => logs.get(p.first.id) as DeviceLog,
+      isWriter: () => deviceState(logs.get(p.first.id) as DeviceLog).writer === signer.id,
+      friendLog: (id) => (p.friends.has(id) ? logs.get(id) : undefined),
+      isFriend: (id) => p.friends.has(id),
+      nameOf: (id) => personOf(id)?.name ?? '',
+      handle: () => p.name,
+      sealing: () => key,
+      lighthouses: () => [LIGHTHOUSE],
+      writerName: () => 'First device',
+      mail: async (letter) => put(sim, letter),
+      spaces,
+      stopped: () => false,
+    })
+    sim = {
+      name: `${p.name}#${p.devices.length}`,
+      person: p,
+      signer,
+      key,
+      engine,
+      transport,
+      logs,
+      online: true,
+      cursor: 0,
+    }
+    p.devices.push(sim)
+    sims.push(sim)
+    return sim
+  }
+
+  /** The fake Lighthouse takes a letter, after checking (c). */
+  async function put(from: Sim, letter: GroupLetter): Promise<boolean> {
+    if (lighthouseDown || !from.online) return false
+    if (letter.under.kind === 'space') {
+      const gen = letter.under.gen
+      for (const device of letter.devices) {
+        const known = from.engine.known(letter.space, device)
+        if (known === undefined) continue
+        const there = simOf(device)
+        const held = there?.engine.held(letter.space)
+        if (held !== undefined && !held.secrets.has(gen))
+          failures.push(
+            `(c) ${from.name} sealed to ${there?.name} under gen ${gen}, which it doesn't hold (it said ${known.gen})`,
+          )
+      }
+    }
+    const channel =
+      letter.under.kind === 'space'
+        ? `s:${letter.under.secret}`
+        : `p:${[from.person.first.id, letter.member].sort().join(':')}`
+    lighthouse.push({
+      channel,
+      to: letter.member,
+      devices: letter.devices,
+      letter: {
+        sender: from.person.first.id,
+        from: from.signer.id,
+        head: deviceLogHead(from.logs.get(from.person.first.id) as DeviceLog),
+        body: letter.body,
+      },
+      at: clock.now(),
+    })
+    return true
+  }
+
+  /** One look at the Lighthouse, under the tags the device asks for now. */
+  async function fetch(sim: Sim) {
+    if (!sim.online) return
+    const me = sim.person.first.id
+    const channels = new Set([
+      ...sim.engine.sources().map((source) => `s:${source.secret}`),
+      ...[...sim.person.friends].map((friend) => `p:${[me, friend].sort().join(':')}`),
+    ])
+    const got = lighthouse
+      .slice(sim.cursor)
+      .filter(
+        (one) =>
+          one.to === me &&
+          channels.has(one.channel) &&
+          one.devices.includes(sim.signer.id) &&
+          clock.now() - one.at < 30 * DAY,
+      )
+    sim.cursor = lighthouse.length
+    if (got.length > 0) await sim.engine.take(got.map((one) => one.letter))
+  }
+
+  /** What a device learns of its own and its friends' logs while online, in its own rooms. */
+  async function learnLogs(sim: Sim) {
+    if (!sim.online) return
+    const ids = [sim.person.first.id, ...sim.person.friends]
+    for (const id of ids) {
+      const truth = personOf(id).log
+      if (sim.logs.get(id) === truth) continue
+      sim.logs.set(id, truth)
+      await sim.engine.logChanged(truth)
+    }
+  }
+
+  /** Space cards between a person's own online devices, as `mail:sync` carries them. */
+  async function cards(p: Person) {
+    const here = active(p).filter((sim) => sim.online)
+    for (const from of here)
+      for (const to of here) {
+        if (from === to) continue
+        const holds = new Set(to.engine.holds())
+        for (const id of from.engine.sendable()) {
+          if (holds.has(id)) continue
+          const card = await from.engine.card(id)
+          if (card !== undefined) await to.engine.takeCards([card])
+        }
+      }
+  }
+
+  const writerSim = (owner: Person) => simOf(owner.writer.id)
+
+  /** (b) and (d), after every step. */
+  async function check(space: string) {
+    for (const sim of sims) {
+      const held = sim.engine.held(space)
+      if (held === undefined) continue
+      const gens = [...held.secrets.keys()]
+      for (const gen of gens) {
+        if (forbidden.get(sim.person.first.id)?.has(gen) === true)
+          failures.push(`(b) ${sim.name}, out of the group, holds gen ${gen}`)
+        if (forbiddenDevice.get(sim.signer.id)?.has(gen) === true)
+          failures.push(`(b) ${sim.name}, off its list, holds gen ${gen}`)
+      }
+      const view = await heldView(crypto, held.space, held.logs)
+      if (view.status === 'waiting') {
+        if (sim.engine.roomSecret(space) !== undefined)
+          failures.push(`(d) ${sim.name} is in a room for a waiting group`)
+        if (sim.engine.canChat(space)) failures.push(`(d) ${sim.name} would chat while waiting`)
+      }
+    }
+  }
+
+  /** The writer just made a new secret: mark who mustn't get it. */
+  async function rekeyed(space: string, writer: Sim) {
+    const held = writer.engine.held(space)
+    if (held === undefined) return
+    const view = await heldView(crypto, held.space, held.logs)
+    for (const p of people.values()) {
+      const id = p.first.id
+      if (id === held.space.owner || view.members.has(id)) continue
+      if (!held.space.entries.some((entry) => entry.kind === 'add' && entry.member === id)) continue
+      const set = forbidden.get(id) ?? new Set()
+      set.add(view.gen)
+      forbidden.set(id, set)
+    }
+    for (const member of view.members.keys()) {
+      const log = held.logs.get(member)
+      if (log === undefined) continue
+      const state = deviceState(log)
+      for (const sim of personOf(member)?.devices ?? []) {
+        if (state.active.has(sim.signer.id) || !deviceState(log).removedAt.has(sim.signer.id))
+          continue
+        const set = forbiddenDevice.get(sim.signer.id) ?? new Set()
+        set.add(view.gen)
+        forbiddenDevice.set(sim.signer.id, set)
+      }
+    }
+  }
+
+  /** Runs every device a turn: logs, mail, cards, then sends what's due. */
+  async function turn() {
+    for (const sim of sims) await learnLogs(sim)
+    for (const p of people.values()) await cards(p)
+    for (const sim of sims) await fetch(sim)
+    for (const sim of sims) if (sim.online) await sim.engine.tick()
+    await flush(400)
+  }
+
+  // The cast: the owner (two devices), Ann (two), Ben (one) and Cat (two). The owner is
+  // everyone's friend; Ann and Ben are friends too.
+  const owner = await person('owner', ['ann', 'ben', 'cat'])
+  const ann = await person('ann', ['owner', 'ben'])
+  const ben = await person('ben', ['owner', 'ann'])
+  const cat = await person('cat', ['owner'])
+  const members = [ann, ben, cat]
+  const addDevice = async (p: Person, name: string) => {
+    const signer = fakeSigner(name)
+    const added = await appendDeviceEntry(
+      crypto,
+      p.log,
+      p.writer,
+      { kind: 'add', device: signer.id, name },
+      clock.now(),
+    )
+    if (!added.ok) throw new Error(added.error)
+    p.log = added.log
+    return device(p, signer)
+  }
+  for (const p of [owner, ann, ben, cat]) await device(p, p.first)
+  await addDevice(owner, 'owner phone')
+  await addDevice(ann, 'ann phone')
+  await addDevice(cat, 'cat phone')
+  for (const sim of sims) await learnLogs(sim)
+
+  const opened = await (writerSim(owner) as Sim).engine.create('Book Club', [ann.first.id])
+  if (!opened.ok) throw new Error(opened.error)
+  const space = opened.value
+  await turn()
+
+  let linked = 0
+  /** The newest gen the writer had last time it was looked at. */
+  let lastGen = 0
+  for (let step = 0; step < steps; step += 1) {
+    const roll = rand.int(100)
+    const writer = writerSim(owner)
+    if (roll < 12) {
+      // The writer adds someone who isn't in.
+      const who = rand.pick(members)
+      if (writer?.online === true && who !== undefined) {
+        const added = await writer.engine.add(space, who.first.id)
+        if (added.ok) forbidden.delete(who.first.id)
+      }
+    } else if (roll < 20) {
+      // Any active owner device removes someone.
+      const by = rand.pick(active(owner).filter((sim) => sim.online))
+      const who = rand.pick(members)
+      if (by !== undefined && who !== undefined) await by.engine.remove(space, who.first.id)
+    } else if (roll < 27) {
+      // A member leaves, from any of their devices.
+      const who = rand.pick(members)
+      const from = who === undefined ? undefined : rand.pick(active(who).filter((s) => s.online))
+      if (from !== undefined) await from.engine.leave(space)
+    } else if (roll < 31) {
+      if (writer?.online === true) await writer.engine.rename(space, `Club ${step}`)
+    } else if (roll < 35) {
+      if (writer?.online === true && (await writer.engine.rekey(space)))
+        await rekeyed(space, writer)
+    } else if (roll < 41) {
+      // A member links a device, or takes one off.
+      const who = rand.pick(members)
+      if (who !== undefined && who.devices.length < 4 && rand.chance(0.6)) {
+        linked += 1
+        await addDevice(who, `${who.name} tablet ${linked}`)
+      } else if (who !== undefined) {
+        const off = rand.pick(active(who).filter((sim) => sim.signer.id !== who.writer.id))
+        if (off !== undefined) {
+          const removed = await appendDeviceEntry(
+            crypto,
+            who.log,
+            who.writer,
+            { kind: 'remove', device: off.signer.id },
+            clock.now(),
+          )
+          if (removed.ok) who.log = removed.log
+        }
+      }
+    } else if (roll < 45 && owner.recoveries < 3) {
+      // The owner recovers: onto a device that holds the group, or onto a new one.
+      const epoch = deviceState(owner.log).epoch + 1
+      const onto = rand.chance(0.5)
+        ? rand.pick(active(owner))
+        : await device(owner, fakeSigner(`owner new ${epoch}`))
+      if (onto !== undefined) {
+        const keep = rand.chance(0.5) ? active(owner).filter((sim) => sim !== onto) : []
+        const recovered = await recoverDeviceLog(
+          owner.first.id,
+          owner.log,
+          recoveryKey('owner', epoch),
+          {
+            epoch,
+            writer: onto.signer.id,
+            keep: [onto, ...keep].map((sim) => ({ device: sim.signer.id, name: sim.name })),
+            next: recoveryKey('owner', epoch + 1).id,
+          },
+          clock.now(),
+        )
+        if (recovered !== undefined) {
+          owner.log = recovered
+          owner.writer = onto.signer
+          owner.recoveries += 1
+          // The device that signed it takes it at once.
+          onto.online = true
+          onto.logs.set(owner.first.id, recovered)
+          await onto.engine.logChanged(recovered)
+          const held = onto.engine.held(space)
+          if (held !== undefined) {
+            const view = await heldView(crypto, held.space, held.logs)
+            if (view.status === 'waiting' && onto.engine.group(space)?.review === undefined)
+              failures.push(`(d) ${onto.name} held the group and didn't pin at once`)
+          }
+        }
+      }
+    } else if (roll < 55) {
+      // Someone goes offline, or comes back.
+      const sim = rand.pick(sims)
+      if (sim !== undefined) {
+        sim.online = !sim.online
+        if (sim.online) await sim.engine.connect()
+        else await sim.engine.disconnect()
+      }
+    } else if (roll < 58) {
+      lighthouseDown = !lighthouseDown
+    } else if (roll < 62) {
+      await clock.tick(rand.chance(0.2) ? 31 * DAY : rand.int(3) * DAY + MINUTE)
+    } else {
+      await clock.tick(6000)
+    }
+    // A new writer that holds the group only from a card or a welcome asks the person first:
+    // the model says yes, now and then taking out one member it doesn't recognise.
+    const now = writerSim(owner)
+    const review = now?.online === true ? now.engine.group(space)?.review : undefined
+    if (now !== undefined && review !== undefined) {
+      const out = rand.chance(0.3) ? rand.pick(review) : undefined
+      await now.engine.pin(space, out === undefined ? [] : [out.id])
+    }
+    // A rekey the writer made on its own, after a removal it heard of.
+    if (now !== undefined) {
+      const gen = now.engine.group(space)?.gen
+      if (gen !== undefined && gen !== lastGen) {
+        lastGen = gen
+        await rekeyed(space, now)
+      }
+    }
+    await turn()
+    await check(space)
+    if (failures.length > 0) break
+  }
+
+  // Everyone online, nothing new: mail and rooms until nothing more goes.
+  lighthouseDown = false
+  for (const sim of sims)
+    if (!sim.online) {
+      sim.online = true
+      await sim.engine.connect()
+    }
+  for (let round = 0; round < 60 && failures.length === 0; round += 1) {
+    const now = writerSim(owner)
+    const review = now?.engine.group(space)?.review
+    if (now !== undefined && review !== undefined) await now.engine.pin(space, [])
+    const gen = now?.engine.group(space)?.gen
+    if (now !== undefined && gen !== undefined && gen !== lastGen) {
+      lastGen = gen
+      await rekeyed(space, now)
+    }
+    await turn()
+    await clock.tick(round % 10 === 9 ? DAY : 6000)
+    await check(space)
+  }
+
+  // (a): every active device of every live member holds the group as the writer does.
+  const writer = writerSim(owner) as Sim
+  const truth = writer.engine.held(space)
+  if (truth === undefined) failures.push(`(a) the writer ${writer.name} doesn't hold the group`)
+  else {
+    const view = await heldView(crypto, truth.space, truth.logs)
+    const spell = async (sim: Sim) => {
+      const held = sim.engine.held(space)
+      if (held === undefined) return 'nothing'
+      const seen = await heldView(crypto, held.space, held.logs)
+      const newest = Math.max(-1, ...held.secrets.keys())
+      const secret = held.secrets.get(newest)
+      return JSON.stringify({
+        status: seen.status,
+        head: seen.chain.at(-1)?.sig,
+        members: [...seen.members.keys()].sort(),
+        name: seen.name,
+        gen: newest,
+        secret: secret === undefined ? '' : base32Encode(secret),
+      })
+    }
+    const want = await spell(writer)
+    if (view.gen !== Math.max(-1, ...truth.secrets.keys()))
+      failures.push('(a) the writer lacks its own newest secret')
+    for (const member of view.members.keys())
+      for (const sim of active(personOf(member))) {
+        const got = await spell(sim)
+        if (got !== want) failures.push(`(a) ${sim.name} holds ${got}, the writer ${want}`)
+      }
+  }
+  for (const sim of sims) await sim.engine.close()
+  return failures
+}
+
+describe('group spaces in the Messenger, modelled', () => {
+  const seeds = Number(process.env['GROUP_MODEL_SEEDS'] ?? 12)
+  for (let seed = 1; seed <= seeds; seed += 1)
+    it(`converges and keeps secrets from who's out (seed ${seed})`, async () => {
+      expect(await play(seed, 40)).toEqual([])
+    }, 120_000)
+})
