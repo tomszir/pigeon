@@ -73,6 +73,8 @@ const group = (over: Partial<GroupView> = {}): GroupView => ({
   log: emptyLog('space:g'),
   unread: 0,
   events: [made, addRen, addSam],
+  added: ['r', 's'],
+  past: [],
   ...over,
 })
 
@@ -93,15 +95,15 @@ const chatOf = (view: GroupView, deliveries = new Map<string, GroupDelivery>()) 
 const messagesOf = (entries: ReturnType<typeof chatOf>) =>
   entries.filter((one): one is MessageEntry => one.kind === 'message')
 
-/** A Messenger with only what a group's window asks of it. */
-function stub(initial: GroupView, deliveries = new Map<string, GroupDelivery>()) {
+/** A Messenger with only what a group's window asks of it, as `self` (Rook unless said). */
+function stub(initial: GroupView, deliveries = new Map<string, GroupDelivery>(), self = 'o') {
   const [view, setView] = createSignal(initial)
   const typingGroup = vi.fn()
   const messenger = {
-    self: 'o',
-    device: 'o',
-    isMine: (author: string) => author === 'o',
-    profile: () => ({ handle: 'Rook' }),
+    self,
+    device: self,
+    isMine: (author: string) => author === self,
+    profile: () => ({ handle: self === 'o' ? 'Rook' : 'Ren' }),
     group: () => view(),
     groupDelivery: (_id: string, one: LogEntry) => deliveries.get(one.sig),
     friends: () => [],
@@ -152,6 +154,10 @@ describe("a group chat's words", () => {
     expect(deliveryText(view, { ...empty, has: ['r'], joinedAfter: ['s'] })).toBe(
       'Everyone has it. Written before Sam joined.',
     )
+    // Sam joined after, but a sync in the rooms brought it all the same.
+    expect(deliveryText(view, { ...empty, has: ['r', 's'], joinedAfter: ['s'] })).toBe(
+      'Everyone has it.',
+    )
   })
 })
 
@@ -172,6 +178,7 @@ describe('member names and colours', () => {
       group({
         members: [...group().members, member('a', 'Ann')],
         events: [made, addRen, addSam, addAnn],
+        added: ['r', 's', 'a'],
       }),
     )
     for (const id of ['o', 'r', 's']) expect(joined.get(id)).toBe(before.get(id))
@@ -180,9 +187,24 @@ describe('member names and colours', () => {
       group({
         members: group().members.filter((one) => one.id !== 'r'),
         events: [made, addRen, addSam, event({ kind: 'leave', member: 'r', name: 'Ren' }, NOON)],
+        past: [{ id: 'r', name: 'Ren', devices: ['r'] }],
       }),
     )
     expect(left.get('s')).toBe(before.get('s'))
+    // Ren, gone, keeps theirs for what they wrote.
+    expect(left.get('r')).toBe(before.get('r'))
+  })
+
+  it('takes colours in the order the chain adds people, whatever their clocks say', () => {
+    // Sam's add was signed on a clock behind Ren's: the chain still adds Ren first.
+    const early = event({ kind: 'add', member: 's', name: 'Sam', again: false }, NOON - 90 * MINUTE)
+    const view = group({ events: [made, addRen, early], added: ['r', 's'] })
+    expect(memberColours(view)).toEqual(memberColours(group()))
+    expect(
+      chatOf(view)
+        .filter((one) => one.kind === 'system')
+        .map((one) => ('text' in one ? one.text : '')),
+    ).toEqual([`You made Book Club at ${clockTime(made.at)}.`, 'You added Ren.', 'You added Sam.'])
   })
 
   it('never repeats a colour among eight people', () => {
@@ -190,7 +212,7 @@ describe('member names and colours', () => {
     const colours = memberColours({
       owner: ids[0] ?? '',
       members: ids.map((id) => member(id, id)),
-      events: [],
+      added: ids.slice(1),
     })
     expect(new Set(colours.values()).size).toBe(MEMBER_COLOURS)
   })
@@ -209,10 +231,18 @@ describe('member names and colours', () => {
     expect(rook?.accent).toBeUndefined()
   })
 
-  it('names a sender who left as such, in a quiet grey', () => {
-    const [gone] = messagesOf(chatOf(withLog([entry('x', 'bye', NOON)])))
-    expect(gone?.from).toBe('Someone who left')
-    expect(gone?.accent).toBe('var(--pg-text-muted)')
+  it('keeps the name and colour of someone who left, on each of their devices', () => {
+    const view = withLog([entry('x', 'bye', NOON), entry('x-phone', 'really', NOON + MINUTE)], {
+      added: ['r', 's', 'x'],
+      past: [{ id: 'x', name: 'Xan', devices: ['x', 'x-phone'] }],
+    })
+    const [laptop, phone] = messagesOf(chatOf(view))
+    expect([laptop?.from, laptop?.accent]).toEqual(['Xan', memberColours(view).get('x')])
+    // One run: both are Xan's.
+    expect([phone?.from, phone?.author]).toEqual(['Xan', 'x'])
+    // A device the group never knew is named as such, in a quiet grey.
+    const [stranger] = messagesOf(chatOf(withLog([entry('y', 'hm', NOON)])))
+    expect([stranger?.from, stranger?.accent]).toEqual(['Someone who left', 'var(--pg-text-muted)'])
   })
 })
 
@@ -238,16 +268,20 @@ describe('one mark per message of yours, and the gaps named', () => {
     expect(gap?.note).toEqual({ text: 'Not mailed to Sam yet.', bad: false })
   })
 
-  it('explains to the writer why a member added after a letter is not on its list', () => {
+  it('lists a member added after a message in its mark, with no line under every older one', () => {
     const view = group()
     const way = groupWay(view, { ...empty, has: ['r'], joinedAfter: ['s'] })
     expect(way?.mark?.state).toBe('received')
     expect(way?.mark?.people?.find((one) => one.name === 'Sam')?.text).toBe(
       'joined after it was written',
     )
-    expect(way?.note?.text).toBe(
-      "Sam joined after this was written, so it isn't on its way to them.",
-    )
+    expect(way?.mark?.detail).toBe('Everyone has it. Written before Sam joined.')
+    expect(way?.note).toBeUndefined()
+    // A sync in the rooms brought it to Sam anyway: Sam has it.
+    const synced = groupWay(view, { ...empty, has: ['r', 's'], joinedAfter: ['s'] })
+    expect(synced?.mark?.people?.find((one) => one.name === 'Sam')?.text).toBe('has it')
+    expect(synced?.mark?.detail).toBe('Everyone has it.')
+    expect(synced?.note).toBeUndefined()
   })
 
   it('settles: only the newest of yours and any not yet with everyone keep their mark', () => {
@@ -347,6 +381,37 @@ describe('letters that came while you were away', () => {
     expect([alone?.title, alone?.author]).toEqual(['Ren left 1 message while you were away', 'r'])
   })
 
+  it('names each sender once by who they are, two of one name twice', () => {
+    const view = withLog(
+      [
+        entry('r', 'one', NOON, 1),
+        entry('r2', 'two', NOON + MINUTE, 1),
+        entry('r', 'three', NOON + 2 * MINUTE, 2),
+      ],
+      {
+        unread: 3,
+        members: [
+          member('o', 'Rook', { owner: true, you: true }),
+          member('r', 'Ren'),
+          member('r2', 'Ren'),
+        ],
+        added: ['r', 'r2'],
+      },
+    )
+    const folded = letterSections(
+      chatOf(
+        view,
+        new Map([
+          ['r-1', letter],
+          ['r2-1', letter],
+          ['r-2', letter],
+        ]),
+      ),
+      new Set(),
+    ).find((one): one is SectionEntry => one.kind === 'section')
+    expect(folded?.title).toBe('Ren and Ren left 3 messages while you were away')
+  })
+
   it('shows letters read before the window opened as plain panels', () => {
     const view = withLog([entry('r', 'one', NOON)], { unread: 0 })
     const folded = letterSections(
@@ -413,13 +478,72 @@ describe("the group's changes as lines", () => {
     ])
   })
 
-  it("says the group waits for its owner's new device", () => {
-    const waiting = group({ status: 'waiting', isOwner: false, canWrite: false, canChat: false })
-    expect(chatOf(waiting).at(-1)).toEqual({
-      kind: 'system',
-      id: 'waiting',
-      text: "Waiting for Rook's new device.",
+  it("says the group waits for its owner's new device, and draws no change it can't trust", () => {
+    // The chain held while it waits may be one the new device never pins: none of it is drawn.
+    const unpinned = event({ kind: 'add', member: 'm', name: 'Mallory', again: false }, NOON)
+    const waiting = group({
+      status: 'waiting',
+      isOwner: false,
+      canWrite: false,
+      canChat: false,
+      events: [made, addRen, addSam, unpinned],
     })
+    expect(chatOf(waiting).filter((one) => one.kind === 'system')).toEqual([
+      { kind: 'system', id: 'waiting', text: "Waiting for Rook's new device." },
+    ])
+  })
+
+  it('tells someone added to a group that was going what letters never bring them', () => {
+    const view = withLog([entry('o', 'Chapter one by Friday', NOON - 30 * MINUTE)], {
+      ownerName: 'Rook',
+      isOwner: false,
+      canWrite: false,
+      members: [
+        member('o', 'Rook', { owner: true }),
+        member('r', 'Ren', { you: true }),
+        member('s', 'Sam'),
+      ],
+      events: [made, addSam, event({ kind: 'add', member: 'r', name: 'Ren', again: false }, NOON)],
+      added: ['s', 'r'],
+    })
+    const { messenger } = stub(view, new Map(), 'r')
+    render(() => <GroupWindow messenger={messenger} id="g" onClose={() => undefined} />)
+    const chat = screen.getByRole('region', { name: 'Chat in Book Club' })
+    expect(
+      within(chat).getByText("Rook added you. Earlier messages aren't mailed to you."),
+    ).toBeTruthy()
+    // Added again: what was written while they were out.
+    const back = eventText(
+      view,
+      event({ kind: 'add', member: 'r', name: 'Ren', again: true }, NOON),
+      'r',
+      true,
+    )
+    expect(back).toBe(
+      "Rook added you again. Messages from while you were out aren't mailed to you.",
+    )
+  })
+
+  it('says nothing of a gap to someone the group was made with', () => {
+    // New Group signs the open and its adds together.
+    const withRen = event({ kind: 'add', member: 'r', name: 'Ren', again: false }, made.at + 1000)
+    const view = group({
+      events: [made, withRen],
+      isOwner: false,
+      members: [
+        member('o', 'Rook', { owner: true }),
+        member('r', 'Ren', { you: true }),
+        member('s', 'Sam'),
+      ],
+    })
+    const lines = groupChat(view, {
+      self: 'r',
+      selfName: 'Ren',
+      isMine: (author) => author === 'r',
+      deliveryOf: () => undefined,
+      now: NOON,
+    }).map((one) => ('text' in one ? one.text : ''))
+    expect(lines).toContain('Rook added you.')
   })
 
   it("keeps the owner's check after a recovery, with no waiting line in its place", () => {
@@ -443,6 +567,47 @@ describe("the group's changes as lines", () => {
     const chat = screen.getByRole('region', { name: 'Chat in Book Club' })
     expect(within(chat).getByText('You added Ren.')).toBeTruthy()
     expect(within(chat).getByText('You added Sam.')).toBeTruthy()
+  })
+})
+
+describe('why nothing can be written', () => {
+  const said = (view: GroupView) => {
+    const { messenger } = stub(view)
+    render(() => <GroupWindow messenger={messenger} id="g" onClose={() => undefined} />)
+    return screen.getAllByRole('status').map((one) => one.textContent ?? '')
+  }
+
+  it('tells the owner checking a recovery to check, not to wait for their own new device', () => {
+    const text = said(
+      group({
+        status: 'waiting',
+        canChat: false,
+        review: [{ id: 's', name: 'Sam', at: NOON }],
+        reviewHead: 'head',
+      }),
+    )
+    expect(text.some((one) => one.includes('Waiting for your new device'))).toBe(false)
+    expect(text.some((one) => one.includes('Check everyone in it above'))).toBe(true)
+  })
+
+  it("tells someone who left a waiting group they're out, not that they'll write again", () => {
+    const text = said(
+      group({
+        status: 'waiting',
+        isOwner: false,
+        live: false,
+        canChat: false,
+        members: [member('o', 'Rook', { owner: true }), member('s', 'Sam')],
+      }),
+    )
+    expect(text).toContain("You're no longer in this group. Its chat stays here to read.")
+    expect(text.some((one) => one.includes('You can write again'))).toBe(false)
+  })
+
+  it('draws an ampersand in a group name as itself, not as an access key', () => {
+    const { messenger } = stub(group({ name: 'Rock & Roll' }))
+    render(() => <GroupWindow messenger={messenger} id="g" onClose={() => undefined} />)
+    expect(screen.getByRole('textbox', { name: 'Message to Rock & Roll' })).toBeTruthy()
   })
 })
 

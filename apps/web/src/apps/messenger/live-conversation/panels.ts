@@ -126,8 +126,9 @@ export function letterSections(
     const first = run[0]
     if (first !== undefined) {
       const through = listOf(throughOf(run))
-      // In a group, everyone who left one, once each, in the order they came.
-      const from = listOf([...new Set(run.map((entry) => entry.from))])
+      // In a group, everyone who left one, once each by who they are, in the order they came.
+      const senders = new Map(run.map((entry) => [entry.author ?? entry.from, entry.from]))
+      const from = listOf([...senders.values()])
       const authors = new Set(run.map((entry) => entry.author))
       out.push({
         kind: 'section',

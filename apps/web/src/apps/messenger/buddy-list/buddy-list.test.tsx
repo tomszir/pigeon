@@ -258,6 +258,8 @@ const group = (over: Partial<GroupView>): GroupView => ({
   unread: 0,
   canChat: true,
   events: [],
+  added: [],
+  past: [],
   ...over,
 })
 

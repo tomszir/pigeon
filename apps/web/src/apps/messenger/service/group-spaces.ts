@@ -104,6 +104,7 @@ import {
   utcDate,
 } from '@pigeon/core'
 import type { Store } from '../../../platform/storage/storage.ts'
+import { type GroupEvent, groupEvents } from './group-events.ts'
 import {
   groupLetterRecipients,
   groupLetterReput,
@@ -121,6 +122,8 @@ import {
   type StoredSpacePeer,
   splitGroupRecords,
 } from './stored.ts'
+
+export type { GroupEvent } from './group-events.ts'
 
 const DAY = 24 * 60 * 60 * 1000
 /** How long an older `gen` is still fetched under after this device took the next. */
@@ -189,15 +192,21 @@ export interface GroupMember {
   readonly typing?: true
 }
 
+/** Someone the chain added who isn't in the group now, as what they wrote still names them. */
+export type GroupPast = Pick<GroupMember, 'id' | 'name' | 'devices'>
+
 /**
  * Who wrote a chat entry, by the device that signed it: the member whose identity key it is, else
- * the first member, in the view's order, it's active for now, else the first it ever was.
+ * the first member, in the view's order, it's active for now, else the first it ever was; then,
+ * the same way, someone no longer in the group.
  */
-export function authorOf(view: GroupView, author: PeerId): GroupMember | undefined {
+export function authorOf(view: GroupView, author: PeerId): GroupPast | undefined {
   return (
     view.members.find((member) => member.id === author) ??
     view.members.find((member) => member.active.includes(author)) ??
-    view.members.find((member) => member.devices.includes(author))
+    view.members.find((member) => member.devices.includes(author)) ??
+    view.past.find((member) => member.id === author) ??
+    view.past.find((member) => member.devices.includes(author))
   )
 }
 
@@ -207,28 +216,6 @@ export interface GroupAdded {
   readonly name: string
   readonly at: number
 }
-
-/**
- * What happened to a group, from its chain and counting tombs, for the chat's lines (#313): who
- * made it, added (`again` for a re-add), left or was removed, a rename, a close, and the pin a new
- * owner device opened it with after a recovery. `id` is the entry's or tomb's signature, `by` the
- * signer's identity, `at` the signer's clock.
- */
-export type GroupEvent = {
-  readonly id: string
-  readonly at: number
-  readonly by: PeerId
-} & (
-  | { readonly kind: 'open' | 'name'; readonly name: string }
-  | {
-      readonly kind: 'add'
-      readonly member: PeerId
-      readonly name: string
-      readonly again: boolean
-    }
-  | { readonly kind: 'leave' | 'remove'; readonly member: PeerId; readonly name: string }
-  | { readonly kind: 'close' | 'pin' }
-)
 
 /** What the Messenger shows of a group. */
 export interface GroupView {
@@ -261,8 +248,12 @@ export interface GroupView {
   readonly mutedUntil?: number
   /** You may write in its chat on this device now. */
   readonly canChat: boolean
-  /** Its changes so far, oldest first. */
+  /** Its changes so far, oldest first; none while it waits. */
   readonly events: readonly GroupEvent[]
+  /** Everyone the chain adds, in the order first added: after the owner, who takes which colour. */
+  readonly added: readonly PeerId[]
+  /** Those of `added` no longer in it, for their names and devices on what they wrote. */
+  readonly past: readonly GroupPast[]
 }
 
 export type GroupError =
@@ -614,7 +605,11 @@ export async function createGroupSpaces(deps: GroupDeps) {
     if (id === self) return deps.handle() || 'You'
     if (deps.isFriend(id)) return deps.nameOf(id)
     if (id === group.held.space.owner) return 'The owner'
-    return group.view.members.get(id)?.name ?? 'Member'
+    const live = group.view.members.get(id)?.name
+    if (live !== undefined) return live
+    // Someone no longer in it keeps the name the owner last added them under.
+    const added = group.view.chain.findLast((entry) => entry.kind === 'add' && entry.member === id)
+    return added?.kind === 'add' ? cleanHandle(added.name) || 'Friend' : 'Member'
   }
 
   /** Members the chain adds, newest first, as the owner checks them before pinning. */
@@ -628,60 +623,6 @@ export async function createGroupSpaces(deps: GroupDeps) {
     return out
   }
 
-  /** The group's changes, oldest first: each counting chain entry, and each counting tomb once. */
-  function eventsOf(group: Group): GroupEvent[] {
-    const { view } = group
-    // A member no longer in it keeps the name the owner last added them under.
-    const named = new Map<PeerId, string>()
-    const nameOf = (id: PeerId) =>
-      id === self || deps.isFriend(id) || view.members.has(id)
-        ? memberName(group, id)
-        : (named.get(id) ?? 'Someone')
-    const out: GroupEvent[] = []
-    const seen = new Set<PeerId>()
-    for (const entry of view.chain) {
-      const head = { id: entry.sig, at: entry.at, by: view.owner }
-      switch (entry.kind) {
-        case 'open':
-        case 'name':
-          out.push({ ...head, kind: entry.kind, name: cleanHandle(entry.name) || 'Group' })
-          break
-        case 'add':
-          named.set(entry.member, cleanHandle(entry.name) || 'Friend')
-          out.push({
-            ...head,
-            kind: 'add',
-            member: entry.member,
-            name: nameOf(entry.member),
-            again: seen.has(entry.member),
-          })
-          seen.add(entry.member)
-          break
-        case 'close':
-        case 'pin':
-          out.push({ ...head, kind: entry.kind })
-          break
-        case 'rekey':
-          break
-      }
-    }
-    const ended = new Set<string>()
-    for (const tomb of [...group.held.space.tombs].sort((a, b) => a.at - b.at)) {
-      const inc = `${tomb.member}/${tomb.inc}`
-      if (!view.ended.has(inc) || ended.has(inc)) continue
-      ended.add(inc)
-      out.push({
-        id: tomb.sig,
-        at: tomb.at,
-        by: tomb.by,
-        kind: tomb.by === tomb.member ? 'leave' : 'remove',
-        member: tomb.member,
-        name: nameOf(tomb.member),
-      })
-    }
-    return out.sort((a, b) => a.at - b.at)
-  }
-
   function viewOf(group: Group): GroupView {
     const { view } = group
     const key = groupKey(group.id)
@@ -690,6 +631,14 @@ export async function createGroupSpaces(deps: GroupDeps) {
     const roots = rootsOf(group)
     const theirs = (id: PeerId, devices: Iterable<PeerId>) =>
       [...devices].filter((device) => device === id || !roots.has(device))
+    const devicesOf = (id: PeerId) => {
+      const log = id === self ? deps.ownLog() : group.held.logs.get(id)
+      if (log === undefined) return { devices: [], active: [] }
+      return {
+        devices: theirs(id, everDevices(log)),
+        active: theirs(id, deviceState(log).active.keys()),
+      }
+    }
     const members = [...view.members.keys()]
       .sort((a, b) => Number(b === view.owner) - Number(a === view.owner))
       .map((id) => ({
@@ -704,15 +653,11 @@ export async function createGroupSpaces(deps: GroupDeps) {
         ...((presence) => (presence === undefined || id === self ? {} : { presence }))(
           group.presence.get(id),
         ),
-        ...(() => {
-          const log = id === self ? deps.ownLog() : group.held.logs.get(id)
-          if (log === undefined) return { devices: [], active: [] }
-          return {
-            devices: theirs(id, everDevices(log)),
-            active: theirs(id, deviceState(log).active.keys()),
-          }
-        })(),
+        ...devicesOf(id),
       }))
+    const added: PeerId[] = []
+    for (const entry of view.chain)
+      if (entry.kind === 'add' && !added.includes(entry.member)) added.push(entry.member)
     const owner = isOwner(group)
     const writer = owner && deps.isWriter()
     const mine = (author: PeerId) => author === signer.id || everDevices(deps.ownLog()).has(author)
@@ -739,7 +684,11 @@ export async function createGroupSpaces(deps: GroupDeps) {
       unread: unreadAfter(group.log, group.read, mine),
       ...(group.mutedUntil === undefined ? {} : { mutedUntil: group.mutedUntil }),
       canChat: roomSecretOf(group) !== undefined && ownActive(signer.id),
-      events: eventsOf(group),
+      events: groupEvents(view, (id) => memberName(group, id)),
+      added,
+      past: added
+        .filter((id) => id !== self && !view.members.has(id))
+        .map((id) => ({ id, name: memberName(group, id), devices: devicesOf(id).devices })),
     }
   }
 

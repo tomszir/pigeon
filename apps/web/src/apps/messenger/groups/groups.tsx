@@ -6,6 +6,7 @@
 // while you were away, and who's typing. A closed group's chat is kept to read.
 import type { PeerId } from '@pigeon/core'
 import { createEffect, createMemo, createSignal, For, type JSX, on, Show, untrack } from 'solid-js'
+import { literalText } from '../../../ui/access-key/access-key.tsx'
 import { Button } from '../../../ui/button/button.tsx'
 import { Check } from '../../../ui/check/check.tsx'
 import { classes } from '../../../ui/classes/classes.ts'
@@ -95,7 +96,7 @@ export function NewGroup(props: {
           <For each={friends()} fallback={<p class={styles.note}>Add a friend first.</p>}>
             {(view) => (
               <Check
-                label={view.name}
+                label={literalText(view.name)}
                 checked={picked().has(view.id)}
                 onChange={(on) => {
                   const next = new Set(picked())
@@ -138,7 +139,7 @@ function Review(props: { messenger: Messenger; view: GroupView }) {
         <For each={props.view.review ?? []}>
           {(added) => (
             <Check
-              label={`${added.name}, added ${shortDate(added.at)}`}
+              label={`${literalText(added.name)}, added ${shortDate(added.at)}`}
               checked={!out().has(added.id)}
               onChange={(on) => {
                 const next = new Set(out())
@@ -223,9 +224,11 @@ export function GroupWindow(props: { messenger: Messenger; id: string; onClose: 
   const readOnlyText = (current: GroupView) => {
     if (current.status === 'closed')
       return 'This group is closed. Its chat stays here to read, and nobody can write in it.'
+    if (!current.live) return "You're no longer in this group. Its chat stays here to read."
+    if (current.review !== undefined)
+      return 'Check everyone in it above to open the group again. You can write once it opens.'
     if (current.status === 'waiting')
       return `Waiting for ${current.isOwner ? 'your' : `${current.ownerName}'s`} new device. You can write again once it opens the group.`
-    if (!current.live) return "You're no longer in this group. Its chat stays here to read."
     return "You can't write in this group from this device yet."
   }
   // A message that comes while the window is open is read.
@@ -365,7 +368,7 @@ export function GroupWindow(props: { messenger: Messenger; id: string; onClose: 
           >
             <div class={styles.compose}>
               <TextField
-                label={`Message to ${current().name}`}
+                label={`Message to ${literalText(current().name)}`}
                 labelHidden
                 rows={3}
                 value={draft()}

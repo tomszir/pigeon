@@ -2,7 +2,7 @@
 // name in their own colour, one mark on each message of yours that opens where it stands with
 // everyone, the gaps named under it, the group's changes as etched lines among the messages,
 // letters that came while you were away folded into one envelope naming everyone who left them,
-// and who's typing.
+// and who's typing. Someone no longer in the group keeps their name and colour on what they wrote.
 import type { LogEntry, PeerId } from '@pigeon/core'
 import type { MarkPerson, MessageEntry, TranscriptEntry } from '../../../ui/transcript/entries.ts'
 import { clockTime, dayLabel, fullTime, sameDay } from '../live-conversation/clock-text.ts'
@@ -37,16 +37,12 @@ function slotOf(id: PeerId): number {
 
 /**
  * Each member's colour, the same on every device that holds the same chain: the owner, then
- * everyone in the order they were first added, takes the slot their id hashes to, or the next
- * one nobody before them has. Nobody's colour changes when someone joins or leaves. Past eight
- * people, slots repeat.
+ * everyone in the order the chain first adds them (never by any clock), takes the slot their id
+ * hashes to, or the next one nobody before them has. Nobody's colour changes when someone joins
+ * or leaves, and someone who left keeps theirs. Past eight people, slots repeat.
  */
-export function memberColours(view: Pick<GroupView, 'owner' | 'members' | 'events'>) {
-  const order = [
-    view.owner,
-    ...view.events.flatMap((event) => (event.kind === 'add' ? [event.member] : [])),
-    ...view.members.map((member) => member.id),
-  ]
+export function memberColours(view: Pick<GroupView, 'owner' | 'members' | 'added'>) {
+  const order = [view.owner, ...view.added, ...view.members.map((member) => member.id)]
   const out = new Map<PeerId, string>()
   const taken = new Set<number>()
   for (const id of order) {
@@ -70,7 +66,7 @@ export function typingText(view: Pick<GroupView, 'members'>): string {
 
 /**
  * What a message of yours says of its way in one sentence: who has it, who it's mailed to, who
- * it isn't mailed to yet, and who joined after it was written. The mark's tooltip.
+ * it isn't mailed to yet, and who joined after it was written and hasn't it. The mark's tooltip.
  */
 export function deliveryText(view: GroupView, delivery: GroupDelivery | undefined): string {
   if (delivery === undefined) return ''
@@ -85,13 +81,17 @@ export function deliveryText(view: GroupView, delivery: GroupDelivery | undefine
   if (delivery.mailed.length > 0) lines.push(`Mailed to ${namesText(delivery.mailed.map(name))}.`)
   if (delivery.notMailed.length > 0)
     lines.push(`Not mailed to ${namesText(delivery.notMailed.map(name))} yet.`)
-  if (delivery.joinedAfter.length > 0)
-    lines.push(`Written before ${namesText(delivery.joinedAfter.map(name))} joined.`)
+  const since = delivery.joinedAfter.filter((member) => !delivery.has.includes(member))
+  if (since.length > 0) lines.push(`Written before ${namesText(since.map(name))} joined.`)
   return lines.join(' ')
 }
 
 const nameIn = (view: GroupView) => (id: PeerId) =>
   view.members.find((member) => member.id === id)?.name ?? 'Someone'
+
+/** Of `delivery.has`, those it was written to: everyone but who joined after. */
+const hasOf = (delivery: GroupDelivery) =>
+  delivery.has.filter((member) => !delivery.joinedAfter.includes(member))
 
 /** Everyone it was written to has it: every other member but those who joined after. */
 function receivedByAll(view: GroupView, delivery: GroupDelivery): boolean {
@@ -102,9 +102,10 @@ function receivedByAll(view: GroupView, delivery: GroupDelivery): boolean {
 }
 
 /**
- * The mark of a message of yours, with the list it opens, and a line under the panel naming each
- * gap: who it isn't mailed to yet, and who joined after it was written and why that's no fault.
- * Nothing for a message with no word from the mail yet.
+ * The mark of a message of yours, with the list it opens, and a line under the panel naming the
+ * gap a look could close: who it isn't mailed to yet. Who joined after it was written is in the
+ * list alone, so an older message carries no line for it. Nothing for a message with no word
+ * from the mail yet.
  */
 export function groupWay(
   view: GroupView,
@@ -128,16 +129,15 @@ export function groupWay(
             : 'no word yet',
     ...((accent) => (accent === undefined ? {} : { accent }))(colours.get(member.id)),
   }))
-  const gaps: string[] = []
-  if (delivery.notMailed.length > 0)
-    gaps.push(`Not mailed to ${namesText(delivery.notMailed.map(name))} yet.`)
-  if (delivery.joinedAfter.length > 0) {
-    const joined = delivery.joinedAfter.map(name)
-    gaps.push(
-      `${namesText(joined)} joined after this was written, so it isn't on its way to ${joined.length === 1 ? 'them' : 'them all'}.`,
-    )
-  }
-  const note = gaps.length === 0 ? {} : { note: { text: gaps.join(' '), bad: false } }
+  const note =
+    delivery.notMailed.length === 0
+      ? {}
+      : {
+          note: {
+            text: `Not mailed to ${namesText(delivery.notMailed.map(name))} yet.`,
+            bad: false,
+          },
+        }
   const detail = deliveryText(view, delivery)
   const reached = others.filter((member) => !delivery.joinedAfter.includes(member.id)).length
   if (receivedByAll(view, delivery))
@@ -152,11 +152,12 @@ export function groupWay(
       },
       ...note,
     }
-  if (delivery.has.length > 0)
+  const has = hasOf(delivery)
+  if (has.length > 0)
     return {
       mark: {
         state: 'mailed',
-        text: `Received by ${delivery.has.length} of ${reached}`,
+        text: `Received by ${has.length} of ${reached}`,
         detail,
         people,
       },
@@ -164,11 +165,15 @@ export function groupWay(
     }
   if (delivery.mailed.length > 0)
     return { mark: { state: 'mailed', text: 'Mailed', detail, people }, ...note }
-  return gaps.length === 0 ? undefined : note
+  return undefined
 }
 
-/** A change to the group, as its etched line says it. `self` is your identity. */
-export function eventText(view: GroupView, event: GroupEvent, self: PeerId): string {
+/**
+ * A change to the group, as its etched line says it. `self` is your identity. `gap`, on the line
+ * that adds you, says what letters never bring you: what was written before, or while you were
+ * out. A sync in the group's rooms may still bring it, so nothing more is promised.
+ */
+export function eventText(view: GroupView, event: GroupEvent, self: PeerId, gap = false): string {
   const owner = event.by === self ? 'You' : view.ownerName
   const who = (member: PeerId, name: string) => (member === self ? 'you' : name)
   const at = clockTime(event.at)
@@ -177,8 +182,13 @@ export function eventText(view: GroupView, event: GroupEvent, self: PeerId): str
       return `${owner} made ${event.name} at ${at}.`
     case 'name':
       return `${owner} renamed the group ${event.name}.`
-    case 'add':
-      return `${owner} added ${who(event.member, event.name)}${event.again ? ' again' : ''}.`
+    case 'add': {
+      const line = `${owner} added ${who(event.member, event.name)}${event.again ? ' again' : ''}.`
+      if (!gap || event.member !== self) return line
+      return event.again
+        ? `${line} Messages from while you were out aren't mailed to you.`
+        : `${line} Earlier messages aren't mailed to you.`
+    }
     case 'leave':
       return event.member === self ? 'You left the group.' : `${event.name} left the group.`
     case 'remove':
@@ -205,19 +215,38 @@ export interface GroupChatOptions {
   readonly now?: number
 }
 
+/** How soon after `open` an `add` is part of making the group, by the writer's own clock. */
+const MAKING_MS = 60_000
+
+/**
+ * Whether the line that adds you says what letters never bring you: unless it's one of the adds
+ * the group was made with and nothing was written before it.
+ */
+function addGap(view: GroupView, event: GroupEvent, self: PeerId, written: boolean): boolean {
+  if (event.kind !== 'add' || event.member !== self || event.by === self) return false
+  if (event.again || written) return true
+  const index = view.events.indexOf(event)
+  const open = view.events[0]
+  const making =
+    open?.kind === 'open' &&
+    view.events.slice(0, index).every((one) => one.kind === 'open' || one.kind === 'add') &&
+    event.at - open.at < MAKING_MS
+  return !making
+}
+
 /**
  * The chat's entries: its messages as panels in the log's order and its changes as lines among
- * them by when each happened,
- * with a day line between days, then, while the group waits after an owner recovery, the line
- * that says so. Fold its letters with `letterSections`.
+ * them in the chain's order, each before the first message written after it, with a day line
+ * between days, then, while the group waits after an owner recovery, the line that says so and
+ * no changes at all. Fold its letters with `letterSections`.
  */
 export function groupChat(view: GroupView, options: GroupChatOptions): TranscriptEntry[] {
   const colours = memberColours(view)
   const now = options.now ?? Date.now()
-  // Messages keep the log's order, which never trusts a clock; each change goes in before the
-  // first message written after it.
+  // Messages keep the log's order and changes the chain's, neither trusting a clock; each change
+  // goes in before the first message written after it.
   type Item = { at: number; event: GroupEvent } | { at: number; entry: LogEntry; index: number }
-  const events = [...view.events]
+  const events = view.status === 'waiting' ? [] : [...view.events]
   const items: Item[] = []
   view.log.entries.forEach((entry, index) => {
     while (events[0] !== undefined && events[0].at <= entry.at) {
@@ -230,6 +259,7 @@ export function groupChat(view: GroupView, options: GroupChatOptions): Transcrip
   const newestOwn = view.log.entries.findLastIndex((entry) => options.isMine(entry.author))
   const out: TranscriptEntry[] = []
   let before: number | undefined
+  let written = false
   for (const item of items) {
     if (before === undefined || !sameDay(before, item.at)) {
       const id = 'event' in item ? item.event.id : item.entry.sig
@@ -240,10 +270,16 @@ export function groupChat(view: GroupView, options: GroupChatOptions): Transcrip
       out.push({
         kind: 'system',
         id: `event-${item.event.id}`,
-        text: eventText(view, item.event, options.self),
+        text: eventText(
+          view,
+          item.event,
+          options.self,
+          addGap(view, item.event, options.self, written),
+        ),
       })
       continue
     }
+    written = true
     out.push(message(view, item.entry, item.index === newestOwn, colours, options))
   }
   if (view.status === 'waiting' && view.review === undefined)
