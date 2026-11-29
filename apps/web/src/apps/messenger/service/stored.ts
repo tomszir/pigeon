@@ -3,23 +3,36 @@
 // Nothing here imports from the Messenger itself, so the records can be read from anywhere
 // without an import cycle.
 import {
+  base32Decode,
+  base32Encode,
   type ChatLog,
+  type DeviceLog,
+  isDeviceLog,
   isHandle,
   isIncarnation,
   isLighthouseAddress,
+  isLighthouseStatement,
   isLiveCode,
   isPairSecret,
   isPeerId,
   isReadMark,
   isSealingKey,
+  isSpaceEntry,
+  isSpaceId,
+  isSpaceTomb,
   type LighthouseAddress,
+  type LighthouseStatement,
   type LiveCode,
   type LogEntry,
   MAX_HANDLE_LENGTH,
   MAX_PERSONAL_MESSAGE_LENGTH,
   type PeerId,
   type ReadMark,
+  readSpaceSummary,
   type SealingKey,
+  SPACE_SECRET_BYTES,
+  type Space,
+  type SpaceSummary,
   type Status,
 } from '@pigeon/core'
 import { isReplacing, type Replacing } from './rekeys.ts'
@@ -202,6 +215,10 @@ export const KEYS = {
   waitingCards: 'friend-cards-waiting',
   /** Shared-log changes not yet handed to the outbox, so a reload before the wait sends them. */
   syncOwed: 'sync-owed',
+  /** The groups this device holds (group-spaces.ts). */
+  groups: 'groups',
+  /** Saved group records that failed their check, exactly as they were stored. */
+  unreadableGroups: 'groups-unreadable',
   /** What a friend's devices (or your own, under your own id) said about their mail. */
   mailBook: (id: PeerId) => `mail-book:${id}`,
   log: (id: PeerId) => `log:${id}`,
@@ -468,3 +485,140 @@ export const secretFlags = ({
   ...(renew === true ? { renew } : {}),
   ...(begun === undefined ? {} : { begun }),
 })
+
+/** What a device keeps about another member device of a group, as storage holds it. */
+export interface StoredSpacePeer {
+  readonly known?: SpaceSummary
+  readonly carried: readonly string[]
+  readonly told?: string
+}
+
+/** A member's book as stored: their devices' sealing keys and their Lighthouse statement. */
+export interface StoredSpaceBook {
+  readonly keys: readonly SealingKey[]
+  readonly lighthouses?: LighthouseStatement
+}
+
+/** A UTC day and how many `mail:space` letters went for a group that day. */
+export interface DayCount {
+  readonly day: string
+  readonly count: number
+}
+
+/**
+ * A group this device holds (ADR-0067): `SpaceHeld` (the chain and tombs, the members' device
+ * logs and books, and the secrets checked against the chain, by `gen`), what it keeps per other
+ * member device to decide what to mail it, and what this device shows of it.
+ */
+export interface GroupRecord {
+  readonly id: string
+  readonly space: Space
+  readonly logs: readonly DeviceLog[]
+  readonly books: Readonly<Record<PeerId, StoredSpaceBook>>
+  /** `gen` to the secret, base32, each checked against the chain when it was taken. */
+  readonly secrets: Readonly<Record<string, string>>
+  /** When this device took each `gen`, so older ones are let go 30 days after a newer came. */
+  readonly takenAt: Readonly<Record<string, number>>
+  /** Per other member device. */
+  readonly peers: Readonly<Record<PeerId, StoredSpacePeer>>
+  /** What was taken here that devices not heard from yet are still to be sent. */
+  readonly fresh: readonly string[]
+  /** Members owed a welcome under the pair tags this device shares with them. */
+  readonly welcome: readonly PeerId[]
+  /** Members whose devices this one has heard from. */
+  readonly heard: readonly PeerId[]
+  /** `mail:space` letters sent today, for the daily cap. */
+  readonly sent: DayCount
+  /** On the writer: the ends and device removals the newest secret was made after. */
+  readonly keyed?: { readonly ended: readonly string[]; readonly gone: readonly string[] }
+  /**
+   * Owner recovery onto a device that took the group from a card or a welcome: the person checks
+   * the members the chain adds before this device pins.
+   */
+  readonly review?: true
+  /** The head held when this device signed the recover: what its pin chains to. */
+  readonly pinAfter?: string
+  /** Your Lighthouses as last signed into your statement here, spelled. */
+  readonly stated?: string
+  /** Someone added you: "<Owner> added you to <Group>", until you've seen it. */
+  readonly addedBy?: PeerId
+  readonly read?: ReadMark
+  /** No balloons from it until then (-1: until unmuted). */
+  readonly mutedUntil?: number
+  readonly joinedAt: number
+}
+
+const isRecordOf = (value: unknown, item: (value: unknown) => boolean) =>
+  isObject(value) && Object.values(value).every(item)
+const isStringList = (value: unknown): value is readonly string[] =>
+  Array.isArray(value) && value.every((item) => typeof item === 'string')
+const isCount = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+
+const isSpaceRecord = (value: unknown): value is Space =>
+  isObject(value) &&
+  isSpaceId(value['space']) &&
+  typeof value['owner'] === 'string' &&
+  isPeerId(value['owner']) &&
+  Array.isArray(value['entries']) &&
+  value['entries'].every(isSpaceEntry) &&
+  Array.isArray(value['tombs']) &&
+  value['tombs'].every(isSpaceTomb) &&
+  (value['pending'] === undefined ||
+    (isObject(value['pending']) &&
+      Array.isArray(value['pending']['entries']) &&
+      Array.isArray(value['pending']['tombs'])))
+
+const isStoredBook = (value: unknown): value is StoredSpaceBook =>
+  isObject(value) &&
+  Array.isArray(value['keys']) &&
+  value['keys'].every(isSealingKey) &&
+  (value['lighthouses'] === undefined || isLighthouseStatement(value['lighthouses']))
+
+const isStoredPeer = (value: unknown): value is StoredSpacePeer =>
+  isObject(value) &&
+  (value['known'] === undefined || readSpaceSummary(value['known']) !== undefined) &&
+  isStringList(value['carried']) &&
+  (value['told'] === undefined || typeof value['told'] === 'string')
+
+const isSecret = (value: unknown) => {
+  if (typeof value !== 'string') return false
+  const bytes = base32Decode(value)
+  return (
+    bytes.ok && bytes.value.length === SPACE_SECRET_BYTES && base32Encode(bytes.value) === value
+  )
+}
+
+export function isGroupRecord(record: unknown): record is GroupRecord {
+  if (!isObject(record) || !isSpaceId(record['id']) || !isSpaceRecord(record['space'])) return false
+  const sent = record['sent']
+  const keyed = record['keyed']
+  return (
+    record['space'].space === record['id'] &&
+    Array.isArray(record['logs']) &&
+    record['logs'].every(isDeviceLog) &&
+    isRecordOf(record['books'], isStoredBook) &&
+    isRecordOf(record['secrets'], isSecret) &&
+    Object.keys(record['secrets'] as object).every((gen) => isCount(Number(gen))) &&
+    isRecordOf(record['takenAt'], isCount) &&
+    isRecordOf(record['peers'], isStoredPeer) &&
+    isStringList(record['fresh']) &&
+    isPeerIds(record['welcome']) &&
+    isPeerIds(record['heard']) &&
+    isObject(sent) &&
+    typeof sent['day'] === 'string' &&
+    isCount(sent['count']) &&
+    (keyed === undefined ||
+      (isObject(keyed) && isStringList(keyed['ended']) && isStringList(keyed['gone']))) &&
+    (record['review'] === undefined || record['review'] === true) &&
+    (record['pinAfter'] === undefined || typeof record['pinAfter'] === 'string') &&
+    (record['stated'] === undefined || typeof record['stated'] === 'string') &&
+    (record['addedBy'] === undefined ||
+      (typeof record['addedBy'] === 'string' && isPeerId(record['addedBy']))) &&
+    (record['read'] === undefined || isReadMark(record['read'])) &&
+    (record['mutedUntil'] === undefined || typeof record['mutedUntil'] === 'number') &&
+    isCount(record['joinedAt'])
+  )
+}
+
+export const splitGroupRecords = (value: unknown) => splitRecords(value, isGroupRecord)

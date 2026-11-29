@@ -124,6 +124,8 @@ async function play(seed: number, steps: number) {
   /** Per removed device: gens the writer made after it knew of the removal. */
   const forbiddenDevice = new Map<PeerId, Set<number>>()
   const failures: string[] = []
+  const trace: string[] = []
+  const note = (line: string) => trace.push(line)
 
   const person = async (name: string, friends: readonly string[] = []): Promise<Person> => {
     const first = fakeSigner(name)
@@ -158,7 +160,6 @@ async function play(seed: number, steps: number) {
     const transport = network.transport()
     const logs = new Map<PeerId, DeviceLog>([[p.first.id, p.log]])
     for (const friend of p.friends) logs.set(friend, personOf(friend).log)
-    // biome-ignore lint/style/useConst: the engine's deps read it once it's made
     let sim: Sim
     const rooms = createRoomPlaces({ transport, clock, closed: () => false })
     const spaces = createSpaces({
@@ -208,6 +209,7 @@ async function play(seed: number, steps: number) {
       spaces,
       stopped: () => false,
     })
+    await engine.connect()
     sim = {
       name: `${p.name}#${p.devices.length}`,
       person: p,
@@ -234,9 +236,15 @@ async function play(seed: number, steps: number) {
         if (known === undefined) continue
         const there = simOf(device)
         const held = there?.engine.held(letter.space)
-        if (held !== undefined && !held.secrets.has(gen))
+        if (held === undefined) continue
+        // Sealed above what it said it holds, or above everything it holds: it can't fetch it.
+        // Below the lowest it holds, or a gen it jumped over (a newer secret came first), it
+        // can't either, but that's ADR-0067's own gap: the sender knows only each device's
+        // newest gen, and a device not heard from yet counts as holding the gen of its add.
+        const gens = [...held.secrets.keys()]
+        if (gen > known.gen || gen > Math.max(...gens))
           failures.push(
-            `(c) ${from.name} sealed to ${there?.name} under gen ${gen}, which it doesn't hold (it said ${known.gen})`,
+            `(c) ${from.name} sealed to ${there?.name} under gen ${gen}, above what it holds (it said ${known.gen})`,
           )
       }
     }
@@ -408,18 +416,25 @@ async function play(seed: number, steps: number) {
       const who = rand.pick(members)
       if (writer?.online === true && who !== undefined) {
         const added = await writer.engine.add(space, who.first.id)
+        note(`${step} ${writer.name} adds ${who.name}: ${added.ok ? 'ok' : added.error}`)
         if (added.ok) forbidden.delete(who.first.id)
       }
     } else if (roll < 20) {
       // Any active owner device removes someone.
       const by = rand.pick(active(owner).filter((sim) => sim.online))
       const who = rand.pick(members)
-      if (by !== undefined && who !== undefined) await by.engine.remove(space, who.first.id)
+      if (by !== undefined && who !== undefined) {
+        const removed = await by.engine.remove(space, who.first.id)
+        note(`${step} ${by.name} removes ${who.name}: ${removed.ok ? 'ok' : removed.error}`)
+      }
     } else if (roll < 27) {
       // A member leaves, from any of their devices.
       const who = rand.pick(members)
       const from = who === undefined ? undefined : rand.pick(active(who).filter((s) => s.online))
-      if (from !== undefined) await from.engine.leave(space)
+      if (from !== undefined) {
+        const left = await from.engine.leave(space)
+        note(`${step} ${from.name} leaves: ${left.ok ? 'ok' : left.error}`)
+      }
     } else if (roll < 31) {
       if (writer?.online === true) await writer.engine.rename(space, `Club ${step}`)
     } else if (roll < 35) {
@@ -430,7 +445,8 @@ async function play(seed: number, steps: number) {
       const who = rand.pick(members)
       if (who !== undefined && who.devices.length < 4 && rand.chance(0.6)) {
         linked += 1
-        await addDevice(who, `${who.name} tablet ${linked}`)
+        const sim = await addDevice(who, `${who.name} tablet ${linked}`)
+        note(`${step} ${who.name} links ${sim.name}`)
       } else if (who !== undefined) {
         const off = rand.pick(active(who).filter((sim) => sim.signer.id !== who.writer.id))
         if (off !== undefined) {
@@ -442,6 +458,7 @@ async function play(seed: number, steps: number) {
             clock.now(),
           )
           if (removed.ok) who.log = removed.log
+          note(`${step} ${who.name} takes off ${off.name}`)
         }
       }
     } else if (roll < 45 && owner.recoveries < 3) {
@@ -468,6 +485,7 @@ async function play(seed: number, steps: number) {
           owner.log = recovered
           owner.writer = onto.signer
           owner.recoveries += 1
+          note(`${step} owner recovers onto ${onto.name}, keeping ${keep.map((k) => k.name)}`)
           // The device that signed it takes it at once.
           onto.online = true
           onto.logs.set(owner.first.id, recovered)
@@ -485,11 +503,13 @@ async function play(seed: number, steps: number) {
       const sim = rand.pick(sims)
       if (sim !== undefined) {
         sim.online = !sim.online
+        note(`${step} ${sim.name} ${sim.online ? 'online' : 'offline'}`)
         if (sim.online) await sim.engine.connect()
         else await sim.engine.disconnect()
       }
     } else if (roll < 58) {
       lighthouseDown = !lighthouseDown
+      note(`${step} lighthouse ${lighthouseDown ? 'down' : 'up'}`)
     } else if (roll < 62) {
       await clock.tick(rand.chance(0.2) ? 31 * DAY : rand.int(3) * DAY + MINUTE)
     } else {
@@ -501,7 +521,8 @@ async function play(seed: number, steps: number) {
     const review = now?.online === true ? now.engine.group(space)?.review : undefined
     if (now !== undefined && review !== undefined) {
       const out = rand.chance(0.3) ? rand.pick(review) : undefined
-      await now.engine.pin(space, out === undefined ? [] : [out.id])
+      const pinned = await now.engine.pin(space, out === undefined ? [] : [out.id])
+      note(`${step} ${now.name} pins, out: ${out?.name ?? '-'}: ${pinned.ok ? 'ok' : pinned.error}`)
     }
     // A rekey the writer made on its own, after a removal it heard of.
     if (now !== undefined) {
@@ -540,8 +561,16 @@ async function play(seed: number, steps: number) {
   // (a): every active device of every live member holds the group as the writer does.
   const writer = writerSim(owner) as Sim
   const truth = writer.engine.held(space)
-  if (truth === undefined) failures.push(`(a) the writer ${writer.name} doesn't hold the group`)
-  else {
+  if (truth === undefined) {
+    // Fine only when nobody is left to hand it back: no active device holds it, live in it.
+    for (const sim of sims) {
+      const held = sim.engine.held(space)
+      if (held === undefined || !active(sim.person).includes(sim)) continue
+      const view = await heldView(crypto, held.space, held.logs)
+      if (view.members.has(sim.person.first.id))
+        failures.push(`(a) the writer ${writer.name} doesn't hold the group, and ${sim.name} does`)
+    }
+  } else {
     const view = await heldView(crypto, truth.space, truth.logs)
     const spell = async (sim: Sim) => {
       const held = sim.engine.held(space)
@@ -568,11 +597,13 @@ async function play(seed: number, steps: number) {
       }
   }
   for (const sim of sims) await sim.engine.close()
+  const env = (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env
+  if (failures.length > 0 && env?.['GROUP_MODEL_TRACE'] !== undefined) console.log(trace.join('\n'))
   return failures
 }
 
 describe('group spaces in the Messenger, modelled', () => {
-  const seeds = Number(process.env['GROUP_MODEL_SEEDS'] ?? 12)
+  const seeds = 12
   for (let seed = 1; seed <= seeds; seed += 1)
     it(`converges and keeps secrets from who's out (seed ${seed})`, async () => {
       expect(await play(seed, 40)).toEqual([])

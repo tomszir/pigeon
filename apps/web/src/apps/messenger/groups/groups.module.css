@@ -1,0 +1,122 @@
+/* A group's window and New Group: plain era controls in a column. */
+
+.dialog,
+.window {
+  display: flex;
+  flex-direction: column;
+  flex-grow: 1;
+  gap: 8px;
+  min-height: 0;
+  padding: 12px;
+}
+
+.head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.lead,
+.note,
+.error {
+  margin: 0;
+  line-height: 15px;
+}
+
+.note {
+  color: var(--pg-text-muted);
+}
+
+.error {
+  color: var(--pg-text-error);
+}
+
+.notice {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--pg-group-border);
+  background: var(--pg-tooltip);
+}
+
+.notice p {
+  margin: 0;
+}
+
+.picks {
+  display: flex;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 160px;
+  overflow: auto;
+}
+
+.members {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.member {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.memberName {
+  flex-grow: 1;
+}
+
+.online,
+.offline {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.online {
+  background: var(--pg-status-online);
+}
+
+.offline {
+  background: var(--pg-status-offline);
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.grow {
+  flex-grow: 1;
+}
+
+.chat {
+  display: flex;
+  flex-direction: column;
+  flex-grow: 1;
+  gap: 4px;
+  min-height: 60px;
+  margin: 0;
+  padding: 6px;
+  overflow: auto;
+  border: 1px solid var(--pg-field-border);
+  background: var(--pg-field);
+  list-style: none;
+}
+
+.buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: auto;
+}

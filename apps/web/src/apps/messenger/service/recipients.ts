@@ -84,7 +84,8 @@ export function createRecipients(deps: RecipientsDeps) {
     readonly body: Json
   }): Promise<RecipientList | undefined> {
     const { to } = letter
-    if (to.tags !== undefined) return undefined
+    // A group's mail goes to the member devices it was sealed to, by the group's own book.
+    if (to.tags !== undefined || letter.kind === 'space') return undefined
     if (to.identity === self) {
       if (letter.kind === 'self' && isRemovalNotice(letter.body)) return undefined
       const book = await mailBook(self)

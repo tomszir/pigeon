@@ -23,6 +23,7 @@ import type {
 import type { Accessor } from 'solid-js'
 import type { PushSupport } from '../../../platform/push/push.ts'
 import type { DeviceStatus, DeviceView } from './devices.ts'
+import type { GroupError, GroupView } from './group-spaces.ts'
 import type {
   AskResult,
   MakeLinkError,
@@ -79,6 +80,8 @@ export interface MessengerEvents {
   /** This device's key is open somewhere else too: a copied profile. Once a run. */
   readonly onTwin?: () => void
   readonly onMessage?: (friend: FriendView, entry: LogEntry) => void
+  /** Someone else wrote in a group you're in. */
+  readonly onGroupMessage?: (group: GroupView, entry: LogEntry) => void
   readonly onBuzz?: (friend: FriendView) => void
   readonly onOnline?: (friend: FriendView) => void
   readonly onUnfriended?: (friend: FriendView) => void
@@ -209,6 +212,34 @@ export interface MessengerFriends {
   remove: (id: PeerId, options: { block: boolean }) => Promise<void>
   blocked: Accessor<readonly BlockedRecord[]>
   unblock(id: PeerId): Promise<void>
+}
+
+/**
+ * Your groups (ADR-0067): the owner's list writer makes them, adds friends, renames and closes;
+ * any owner device removes; any member device leaves.
+ */
+export interface MessengerGroups {
+  groups: () => readonly GroupView[]
+  group: (id: string) => GroupView | undefined
+  /** Starts a group as its owner, adding `friendIds`; only on the device that writes your list. */
+  createGroup(name: string, friendIds?: readonly PeerId[]): Promise<Result<string, GroupError>>
+  renameGroup: (id: string, name: string) => Promise<Result<void, GroupError>>
+  addGroupMember(id: string, friendId: PeerId): Promise<Result<void, GroupError>>
+  removeGroupMember: (id: string, memberId: PeerId) => Promise<Result<void, GroupError>>
+  /** Leaves; the owner closes the group instead. */
+  leaveGroup: (id: string) => Promise<Result<void, GroupError>>
+  /** Quiets a group until `until`; undefined unmutes. */
+  muteGroup: (id: string, until: number | undefined) => Promise<void>
+  /**
+   * After an owner recovery onto a device that took the group from a card or a welcome: takes out
+   * the members you don't recognise, then pins the group, in one letter.
+   */
+  pinGroup: (id: string, removeMemberIds: readonly PeerId[]) => Promise<Result<void, GroupError>>
+  /** Writes in the group's chat, to the members in its rooms now (group letters are #311). */
+  sendGroup(id: string, text: string): Promise<void>
+  markGroupRead: (id: string) => void
+  /** "<Owner> added you to <Group>": seen. */
+  dismissGroupNotice: (id: string) => Promise<void>
 }
 
 /** Talking in a chat with a friend. */
@@ -420,6 +451,7 @@ export interface MessengerLifecycle {
 export interface Messenger
   extends MessengerProfile,
     MessengerFriends,
+    MessengerGroups,
     MessengerChats,
     MessengerInvites,
     MessengerDevices,

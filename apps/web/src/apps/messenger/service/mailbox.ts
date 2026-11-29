@@ -76,9 +76,10 @@ export interface Source {
   readonly maxItems?: number | undefined
   /**
    * Where to send receipts: the sender's devices and Lighthouses, if known. Asked each time, as
-   * a key heard while fetching (from your own other devices, say) can make it known.
+   * a key heard while fetching (from your own other devices, say) can make it known, and with the
+   * letter, for a source anyone in a group may send under.
    */
-  readonly replyTo?: Recipient | (() => Promise<Recipient | undefined>) | undefined
+  readonly replyTo?: Recipient | ((letter: Letter) => Promise<Recipient | undefined>) | undefined
 }
 
 export interface MailboxDeps {
@@ -693,7 +694,7 @@ export function createMailbox(deps: MailboxDeps): Mailbox {
             taken[key] = at
             // Again for a letter put again: its last receipt may have been lost.
             const { replyTo } = source
-            const to = typeof replyTo === 'function' ? await replyTo() : replyTo
+            const to = typeof replyTo === 'function' ? await replyTo(letter) : replyTo
             if (to !== undefined) await receipt(to, letter.id)
           }
           await client.request({ type: 'drop', id: blobId, key: drop })
