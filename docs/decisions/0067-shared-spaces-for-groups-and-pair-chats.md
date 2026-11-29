@@ -286,6 +286,14 @@ One pass, scoped to [0064](0064-threat-model-for-friends-and-small-groups.md), b
 - **The pin after a review** chains to the head the person checked. An `add` merged after it never counts.
 - **Left as ADR-0067 has it.** A device that took a newer secret past a `gen` it missed holds no older one, so mail from a member who isn't its friend, sealed under its member's older sealing `gen`, waits for its siblings or the room until its summary is heard.
 
+### As built (#311)
+
+- **Your own devices** get a group's chat as `mail:sync` pages by the group's id, as pair chats do. No group letter is sealed to them, so a letter's recipients are the live members other than you.
+- **Joins.** A member is mailed only what was written under a `list` that already held their newest live `add`, so nothing from before they joined, or from while they were out, reaches them by letter.
+- **Tags** for a chat letter are the ones `mail:space` picks for that member: the sealing `gen`'s space tags, or the pair tags while a friend member's device hasn't been heard from or is left behind.
+- **A letter ahead of its sender's log** is left unreceipted, and this device's summary goes to the sender's devices once per `head`, so the newer log comes. It's tried again after each mail check, so it doesn't wait for its next put.
+- **Bells** ring for group letters as for a friend's, naming `space:<id>`. The worker's table doesn't hold groups yet, so they show plain text.
+
 ### Model
 
 #### A member, per (space, member)

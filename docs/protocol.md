@@ -333,7 +333,7 @@ Live, your devices catch each other up in the pair room. By mail:
   - `summary`: per author, the highest sequence held with nothing missing below it, as `log-sync` says.
   - `read`: the read mark `{ lamport, author, seq }`, their newest entry when the chat was last looked at on any of your devices, by the chat's order (never yours, which can sort after one of theirs written at the same moment). Every entry of theirs sorting after it is unread. A device keeps the later of its own and any it's sent, so a message read on one device is read on all.
   - On the first start with read marks, a chat kept from before counts as read up to their newest entry. After that, a chat with no mark has nothing read.
-- A page is `{ inc, entries }`: at most 50 entries of that friendship's chat that a device lacks, out of the chat's most recent 200, oldest first.
+- A page is `{ inc, entries }`: at most 50 entries of that friendship's chat that a device lacks, out of the chat's most recent 200, oldest first. A group's chat goes the same way, named by the group's id, which shares the namespace (ADR-0067), and is taken with the space room's checks.
   - "Lacks" is above both what that device last said it holds and what earlier pages carried to it (kept per device and author across reloads). What was carried counts only from that device's first word on the chat: a page it dropped before it held the friendship goes again.
   - Pages are cut by size too. A chat whose next page doesn't fit waits for the next letter, and the chats after it still go.
   - Pages go to a device that holds that friendship, or that hasn't said what it holds.
@@ -925,7 +925,7 @@ Chats and guestbooks are signed append-only logs.
 | `receipt`       | a device has taken a letter                                                  |
 | `invite`        | a request through an invite link                                             |
 | `invite-answer` | the maker's answer                                                           |
-| `letter`        | chat entries                                                                 |
+| `letter`        | chat entries, a friend's chat or a group's (see Group letters)               |
 | `rekey`         | replacing a secret                                                           |
 | `bell`          | a put's bell, relayed as a push and never stored (see Bells)                 |
 | `pair`, `link`  | a live code's answer, handed over the connection, never left at a Lighthouse |
@@ -955,6 +955,7 @@ Chats and guestbooks are signed append-only logs.
 - Put at every Lighthouse on the recipient's list (said in `hello` as `lighthouses`, the official ones when unknown).
 - A blob's id is SHA-256 of its tag, blob and drops (and owner, for a claimed blob), so the same bytes put unclaimed by someone else never stand in for it.
 - Each device that takes mail drops its copy and puts a signed `receipt` back. Senders put again until each device's receipt comes.
+- A letter is taken once per (sender, `from`, id). A receipt counts only from a device the letter to its `sender` waited on, so under a group's tags no member can receipt for another.
 - Mail counts only from a device active on the sender's newest log. A farewell from a device since removed is undone.
 
 ### Operations
@@ -1199,6 +1200,35 @@ A message written while none of the friend's devices is connected goes by letter
 - A message that came by letter remembers through which Lighthouse. Unread ones that came together fold into one envelope naming it ([design.md](design.md)).
 
 - Letters carry only the sending device's own entries. Your own devices get chats from each other in `mail:sync` (see Chats on your devices), never as letters.
+
+### Group letters
+
+A group's chat goes by letter too ([ADR-0066](decisions/0066-letters-and-groups-through-per-device-sessions.md), [ADR-0067](decisions/0067-shared-spaces-for-groups-and-pair-chats.md)): one letter, fanned out as one blob per member.
+
+- **Body** `{ log: "space:<id>", entries, list }`. `list` is the chain head `{ epoch, seq }` the entries were written under. A body in any other shape is dropped.
+- **Recipients**, worked out from what this device holds when it seals:
+  - each live member but you, with their devices active on their newest log, this device left out
+  - a device two members' logs list goes to its first claimant (Group spaces, the owner first, then by first `add`, then by key bytes), and an identity key the group names only to that identity
+  - your own other devices get the chat as `mail:sync` pages (Chats on your devices, by the group's id), never as letters
+  - nothing while the group waits or is closed, or you're out
+- **What each member is mailed:** this device's entries they aren't known to have, written under a `list` that already held their newest live `add`. Nothing written before they joined, or while they were out. One id for the letter, and each member's blob holds only their entries, under its own content key.
+  - A message's `list` is the chain head when it's written, kept at once. One whose `list` wasn't kept (the tab closed first) is never mailed, never given a newer one.
+  - One letter is under one `list`: a batch spanning two is split.
+  - At most 50 letters per member wait for receipts. A member at the cap waits for some, and the others go on being mailed.
+  - A member whose blob can't go (no key, no tags) stops there until the next run, so what they're mailed has no gap.
+- **Tags and Lighthouses**, as `mail:space` picks them: the space tags of that member's sealing `gen`. Between friends, the pair tags while one of the member's devices hasn't been heard from, or is left behind. At the Lighthouses of the member's statement, else a friend's own list, else the official ones.
+- **Members in the room** get the entries there. One who stays connected 3 seconds counts as given them, and one whose device syncs is answered with what it lacks. Only members not connected are mailed, and a member whose last connection goes is mailed what they lack.
+- **Re-puts** keep the members first sealed to, less anyone out since, a closed group, or a member whose newest live `add` is after the letter's `list` (removed and added again since). Each member's devices are worked out again from their newest log, a device linked since among them. While the group waits, nothing is put and nothing dropped.
+- **Taking**, by whichever tags it came:
+  - it isn't from you, and the group isn't closed
+  - the sender is named by the group, and the letter's `head` is no newer than the log held for them. A newer `head` leaves the letter, unreceipted, and this device's summary goes to the sender's devices once per head, so the newer log comes. A left letter is tried again after each mail check.
+  - `from` is active on the sender's newest log, and the sender is any valid claimant of it (Group spaces: a member whose log lists it, or the identity alone for an identity key the group names)
+  - its `list` is in the chain held, and you're live in the group as held. Otherwise it's left, unreceipted, and this device's summary goes to the owner's and sender's devices once per chain head: an `add` (of the sender, or of you) may be on its way. So is one from a sender the group doesn't name yet.
+  - one whose `from` fails these checks is neither taken nor receipted
+  - entries merge with the space room's checks: a departed member's only up to their cut, each device as its claimant's
+- **Receipts** go per device, under the tags it came by, to the sender's devices by the group's book: the space tags for the sender's identity, or the pair tags. A chat letter's goes only to a member still in the group.
+- **Who has a message:** a member whose awaited device receipted a letter carrying it, or whose device said in a room sync that it holds it. Each message of yours says who has it, who it's mailed to (a Lighthouse took their blob, first or on a put again), who it isn't mailed to yet ("Not mailed to Sam yet": no key, or no Lighthouse took it, and it waits in the outbox, put again at each mail check), and who was added after its `list`.
+- **Bells** ring as for a friend's letter, naming `space:<id>`, which the worker's table doesn't hold yet, so they show plain text.
 
 ### Limits
 

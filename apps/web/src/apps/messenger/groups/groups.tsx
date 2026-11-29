@@ -1,14 +1,16 @@
 // Groups in the Messenger (#309, ADR-0067), kept minimal: New Group, and a group's window with
 // who's in it, Add, Remove, Rename, Leave or Close, the notice that someone added you, the hint
-// on the owner's other devices, the check after an owner recovery, and a plain chat. The chat in
-// Panels is #313; group letters are #311.
+// on the owner's other devices, the check after an owner recovery, and a plain chat with who's
+// typing and, under each of your messages, who has it by letter or room and who it isn't mailed
+// to yet (#311). The chat in Panels is #313.
 import type { PeerId } from '@pigeon/core'
-import { createSignal, For, type JSX, Show } from 'solid-js'
+import { createEffect, createSignal, For, type JSX, on, Show } from 'solid-js'
 import { Button } from '../../../ui/button/button.tsx'
 import { Check } from '../../../ui/check/check.tsx'
 import { Select } from '../../../ui/select/select.tsx'
 import { TextField } from '../../../ui/text-field/text-field.tsx'
 import { clockTime } from '../live-conversation/clock-text.ts'
+import type { GroupDelivery } from '../service/group-letters.ts'
 import { authorOf, type GroupError, type GroupView } from '../service/group-spaces.ts'
 import type { Messenger } from '../service/messenger.ts'
 import styles from './groups.module.css'
@@ -118,6 +120,46 @@ export function NewGroup(props: {
 const authorName = (view: GroupView, author: PeerId) =>
   authorOf(view, author)?.name ?? 'Someone who left'
 
+/** "Ann", "Ann and Ben", "Ann, Ben and Cat". */
+export function namesText(names: readonly string[]): string {
+  if (names.length <= 1) return names[0] ?? ''
+  return `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`
+}
+
+/**
+ * What a message of yours says of its way: who has it, who it's mailed to, who it isn't mailed
+ * to yet, and who joined after it was written. Nothing once everyone has it.
+ */
+export function deliveryText(view: GroupView, delivery: GroupDelivery | undefined): string {
+  if (delivery === undefined) return ''
+  if (delivery.sealing === true) return 'Sealing a letter...'
+  const name = (id: PeerId) => view.members.find((member) => member.id === id)?.name ?? 'Someone'
+  const others = view.members.filter((member) => !member.you)
+  const lines: string[] = []
+  if (others.length > 0 && delivery.has.length === others.length) return 'Everyone has it.'
+  if (delivery.has.length > 0)
+    lines.push(
+      `${namesText(delivery.has.map(name))} ${delivery.has.length === 1 ? 'has' : 'have'} it.`,
+    )
+  if (delivery.mailed.length > 0) lines.push(`Mailed to ${namesText(delivery.mailed.map(name))}.`)
+  if (delivery.notMailed.length > 0)
+    lines.push(`Not mailed to ${namesText(delivery.notMailed.map(name))} yet.`)
+  if (delivery.joinedAfter.length > 0)
+    lines.push(`Written before ${namesText(delivery.joinedAfter.map(name))} joined.`)
+  return lines.join(' ')
+}
+
+/** "Ann is typing...", "Ann and Ben are typing...". */
+export function typingText(view: GroupView): string {
+  const names = view.members.filter((member) => member.typing === true).map((one) => one.name)
+  if (names.length === 0) return ''
+  return `${namesText(names)} ${names.length === 1 ? 'is' : 'are'} typing...`
+}
+
+/** A member's presence, when it's other than online. */
+const presenceText = (status: string | undefined) =>
+  status === 'away' ? ' (away)' : status === 'busy' ? ' (busy)' : ''
+
 function Review(props: { messenger: Messenger; view: GroupView }) {
   const [out, setOut] = createSignal<ReadonlySet<PeerId>>(new Set())
   return (
@@ -176,8 +218,17 @@ export function GroupWindow(props: { messenger: Messenger; id: string; onClose: 
     const text = draft()
     if (text.trim() === '') return
     setDraft('')
+    props.messenger.typingGroup(props.id, false)
     void props.messenger.sendGroup(props.id, text)
   }
+  // A message that comes while the window is open is read.
+  createEffect(
+    on(
+      () => view()?.log.entries.length,
+      () => props.messenger.markGroupRead(props.id),
+      { defer: true },
+    ),
+  )
   return (
     <Show when={view()} fallback={<p class={styles.note}>This group is no longer here.</p>}>
       {(current) => (
@@ -229,6 +280,7 @@ export function GroupWindow(props: { messenger: Messenger; id: string; onClose: 
                     {member.name}
                     {member.owner ? ' (owner)' : ''}
                     {member.you ? ' (you)' : ''}
+                    {presenceText(member.presence?.status)}
                   </span>
                   <Show when={current().isOwner && !member.you && current().status !== 'closed'}>
                     <Button
@@ -304,18 +356,32 @@ export function GroupWindow(props: { messenger: Messenger; id: string; onClose: 
                     :
                   </strong>{' '}
                   <span data-selectable>{entry.text}</span>
+                  <Show
+                    when={
+                      entry.author === props.messenger.device &&
+                      deliveryText(current(), props.messenger.groupDelivery(props.id, entry))
+                    }
+                  >
+                    {(text) => <span class={styles.delivery}>{text()}</span>}
+                  </Show>
                 </li>
               )}
             </For>
           </ol>
-          <Show when={current().live && current().status === 'open'}>
+          <p class={styles.note} aria-live="polite">
+            {typingText(current())}
+          </p>
+          <Show when={current().canChat}>
             <div class={styles.row}>
               <TextField
                 label="Message"
                 labelHidden
                 rows={2}
                 value={draft()}
-                onInput={setDraft}
+                onInput={(text) => {
+                  setDraft(text)
+                  props.messenger.typingGroup(props.id, text.trim() !== '')
+                }}
                 onSubmit={send}
                 class={styles.grow}
               />

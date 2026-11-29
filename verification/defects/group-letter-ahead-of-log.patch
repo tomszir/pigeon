@@ -1,0 +1,17 @@
+defect: a group letter naming a newer device log of its sender's than the one held is judged by the older log, not left until the newer one comes
+test: apps/web src/apps/messenger/service/group-letters.test.ts
+expect: is left untaken while it names a newer device log
+
+diff --git a/apps/web/src/apps/messenger/service/group-spaces.ts b/apps/web/src/apps/messenger/service/group-spaces.ts
+index b932fb3..54e3b7c 100644
+--- a/apps/web/src/apps/messenger/service/group-spaces.ts
++++ b/apps/web/src/apps/messenger/service/group-spaces.ts
+@@ -1634,7 +1634,7 @@ export async function createGroupSpaces(deps: GroupDeps) {
+         return 'wait'
+       }
+       const log = group.held.logs.get(letter.sender)
+-      if (log === undefined || newerHead(letter.head, deviceLogHead(log))) {
++      if (log === undefined) {
+         askLog(group, letter.sender, letter.head)
+         return 'wait'
+       }

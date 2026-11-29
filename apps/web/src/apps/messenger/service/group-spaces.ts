@@ -49,14 +49,18 @@ import {
   heldView,
   isSpaceId,
   type Json,
+  type Letter,
   type LighthouseAddress,
   type LighthouseStatement,
   type LogEntry,
+  type LogHead,
+  type LogSummary,
   laterMark,
   MAX_STATEMENT_LIGHTHOUSES,
   MAX_TOMB_DEVICES,
   MAX_WELCOME_PAGES,
   markOf,
+  mergeEntries,
   mergeSpace,
   mergeSpaceLog,
   ok,
@@ -77,6 +81,7 @@ import {
   type SpaceLetter,
   type SpaceMailIn,
   type SpacePeer,
+  type SpacePresence,
   type SpaceSelf,
   type SpaceSessionEvent,
   type SpaceStateBody,
@@ -98,6 +103,13 @@ import {
   utcDate,
 } from '@pigeon/core'
 import type { Store } from '../../../platform/storage/storage.ts'
+import {
+  groupLetterRecipients,
+  groupLetterReput,
+  type LetterVerdict,
+  type ListHead,
+  listOfBody,
+} from './group-letters.ts'
 import type { GroupSpace, Spaces } from './spaces.ts'
 import {
   type DayCount,
@@ -116,6 +128,8 @@ export const OLD_GEN_MS = 30 * DAY
 export const LEFT_BEHIND_MS = 30 * DAY
 /** Letters waiting for a newer device log, kept per group to take again with the next. */
 const MAX_LEFT = 16
+/** How long a member's "typing" lasts without a refresh (spaces.ts says how often it's sent). */
+export const GROUP_TYPING_MS = 6000
 
 /** A group's chat and session key: `space:<id>`, apart from every friend's id. */
 export const groupKey = (id: string): string => spaceChat(id)
@@ -168,6 +182,10 @@ export interface GroupMember {
   readonly devices: readonly PeerId[]
   /** Of `devices`, those on their list now. */
   readonly active: readonly PeerId[]
+  /** The newest presence one of their devices sent in the group's rooms. */
+  readonly presence?: SpacePresence
+  /** Typing in the group now. */
+  readonly typing?: true
 }
 
 /**
@@ -218,6 +236,8 @@ export interface GroupView {
   readonly log: ChatLog
   readonly unread: number
   readonly mutedUntil?: number
+  /** You may write in its chat on this device now. */
+  readonly canChat: boolean
 }
 
 export type GroupError =
@@ -268,6 +288,14 @@ export interface GroupDeps {
   readonly onChange?: (() => void) | undefined
   /** Someone else's message arrived in a group's chat. */
   readonly onMessage?: ((group: GroupView, entry: LogEntry) => void) | undefined
+  /** A group's chat changed: `wrote`, this device wrote in it. */
+  readonly onLog?: ((id: string, wrote: boolean) => void) | undefined
+  /** A member's device said in the group's rooms how far it holds the chat. */
+  readonly onHas?: ((id: string, member: PeerId, have: LogSummary) => void) | undefined
+  /** A member's last proved connection in the group's rooms went. */
+  readonly onLeft?: ((id: string, member: PeerId) => void) | undefined
+  /** Waits `ms`: for a "typing" to lapse. */
+  readonly sleep?: ((ms: number) => Promise<void>) | undefined
   readonly stopped: () => boolean
 }
 
@@ -295,6 +323,14 @@ interface Group {
   dueAt?: number
   /** The secret this device's rooms were last placed for. */
   roomSecret?: string
+  /** Per member, until when they're typing; and the presence they sent last. */
+  readonly typing: Map<PeerId, number>
+  readonly presence: Map<PeerId, SpacePresence>
+  /**
+   * Device-log heads a letter named that were asked for already, as `member/epoch/seq`, and
+   * chains a letter was ahead of, as `chain/sender/epoch/seq`.
+   */
+  readonly asked: Set<string>
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -309,6 +345,9 @@ const secretOf = (text: string): Uint8Array | undefined => {
 }
 
 const newestGen = (held: SpaceHeld) => Math.max(-1, ...held.secrets.keys())
+
+const newerHead = (a: LogHead, b: LogHead) =>
+  a.epoch > b.epoch || (a.epoch === b.epoch && a.seq > b.seq)
 
 const keyBytes = (id: PeerId): Uint8Array => {
   const bytes = base32Decode(id)
@@ -450,6 +489,9 @@ export async function createGroupSpaces(deps: GroupDeps) {
       joinedAt: record.joinedAt,
       log,
       left: [],
+      typing: new Map(),
+      presence: new Map(),
+      asked: new Set(),
     })
   }
 
@@ -577,6 +619,12 @@ export async function createGroupSpaces(deps: GroupDeps) {
         owner: id === view.owner,
         you: id === self,
         online: id === self || online.has(id),
+        ...(id !== self && (group.typing.get(id) ?? 0) > deps.now()
+          ? { typing: true as const }
+          : {}),
+        ...((presence) => (presence === undefined || id === self ? {} : { presence }))(
+          group.presence.get(id),
+        ),
         ...(() => {
           const log = id === self ? deps.ownLog() : group.held.logs.get(id)
           if (log === undefined) return { devices: [], active: [] }
@@ -611,7 +659,76 @@ export async function createGroupSpaces(deps: GroupDeps) {
       log: group.log,
       unread: unreadAfter(group.log, group.read, mine),
       ...(group.mutedUntil === undefined ? {} : { mutedUntil: group.mutedUntil }),
+      canChat: roomSecretOf(group) !== undefined && ownActive(signer.id),
     }
+  }
+
+  /**
+   * A group's chat as it is now: kept, and whoever's told of what's new. A message brought by a
+   * page from another of your devices is no news.
+   */
+  function setLog(group: Group, log: ChatLog) {
+    if (log === group.log) return
+    const key = groupKey(group.id)
+    const before = new Set(group.log.entries.map((entry) => entry.sig))
+    group.log = log
+    void store.set(KEYS.log(key), log).catch(() => undefined)
+    const view = viewOf(group)
+    let wrote = false
+    for (const entry of log.entries) {
+      if (before.has(entry.sig)) continue
+      if (entry.author === signer.id) wrote = true
+      const who = memberOf(group, entry.author)
+      if (who !== undefined) group.typing.delete(who)
+      if (who !== self && deps.spaces?.paged(entry) !== true) deps.onMessage?.(view, entry)
+    }
+    deps.onLog?.(group.id, wrote)
+    changed()
+  }
+
+  /**
+   * A letter named a newer device log of `member`'s than this device holds: their devices are
+   * told this device's summary again, which says which log it holds, so the newer one comes.
+   * Once per head.
+   */
+  function askLog(group: Group, member: PeerId, head: LogHead) {
+    const mark = `${member}/${head.epoch}/${head.seq}`
+    if (group.asked.has(mark)) return
+    group.asked.add(mark)
+    const log = group.held.logs.get(member)
+    for (const device of log === undefined ? [] : deviceState(log).active.keys()) {
+      const peer = group.peers.get(device)
+      group.peers.set(device, {
+        known: peer?.known,
+        carried: peer?.carried ?? new Set(),
+        told: undefined,
+      })
+    }
+    schedule(group)
+  }
+
+  /**
+   * A letter came from a sender, or under a list, this device's chain doesn't hold, or while
+   * you aren't in the group as held here: the owner's devices, and the sender's, are told this
+   * device's summary again, so the space they hold comes. Once per sender and chain head.
+   */
+  function askSummary(group: Group, sender: PeerId) {
+    const head = group.view.chain.at(-1)
+    const mark = `chain/${sender}/${head?.epoch ?? -1}/${head?.seq ?? 0}`
+    if (group.asked.has(mark)) return
+    group.asked.add(mark)
+    for (const member of new Set([group.held.space.owner, sender])) {
+      const log = member === self ? undefined : group.held.logs.get(member)
+      for (const device of log === undefined ? [] : deviceState(log).active.keys()) {
+        const peer = group.peers.get(device)
+        group.peers.set(device, {
+          known: peer?.known,
+          carried: peer?.carried ?? new Set(),
+          told: undefined,
+        })
+      }
+    }
+    schedule(group)
   }
 
   // --- Rooms ------------------------------------------------------------------------------
@@ -925,6 +1042,9 @@ export async function createGroupSpaces(deps: GroupDeps) {
       joinedAt: deps.now(),
       log: isChatLog(stored) && stored.id === key ? stored : emptyLog(key),
       left: [],
+      typing: new Map(),
+      presence: new Map(),
+      asked: new Set(),
     }
     groups.set(id, group)
     await ensureOwn(group)
@@ -1203,14 +1323,18 @@ export async function createGroupSpaces(deps: GroupDeps) {
     },
     /** What this device holds of a group, as core reads it. */
     held: (id: string): SpaceHeld | undefined => known(id)?.held,
+    /** A group's chat as this device holds it now. */
+    log: (id: string): ChatLog | undefined => known(id)?.log,
     /**
      * Where a member's mail goes by the group's book: the keys of their active devices and their
-     * statement's Lighthouses, for a receipt to one of their letters.
+     * statement's Lighthouses, for a receipt to one of their letters. None for a member who's out,
+     * unless `departed` (a leave's receipt).
      */
-    recipientOf(id: string, member: PeerId) {
+    recipientOf(id: string, member: PeerId, departed = true) {
       const group = known(id)
       const log = group?.held.logs.get(member)
       if (group === undefined || log === undefined) return undefined
+      if (!departed && !group.view.members.has(member)) return undefined
       const book = group.held.books.get(member)
       const devices = [...deviceState(log).active.keys()]
       const keys = devices.flatMap((device) => {
@@ -1346,8 +1470,12 @@ export async function createGroupSpaces(deps: GroupDeps) {
           author === signer.id || everDevices(deps.ownLog()).has(author)
         const last = [...group.log.entries].reverse().find((entry) => !mine(entry.author))
         if (last === undefined) return
-        group.read = laterMark(group.read, markOf(last)) ?? markOf(last)
+        const read = laterMark(group.read, markOf(last)) ?? markOf(last)
+        if (read === group.read) return
+        group.read = read
         await save()
+        // Your other devices are told, as a pair chat's read mark is.
+        deps.onLog?.(group.id, false)
         changed()
       }),
     /** "<Owner> added you": seen. */
@@ -1422,6 +1550,144 @@ export async function createGroupSpaces(deps: GroupDeps) {
           await sendLetters(group)
           await save()
         }
+      }),
+
+    // Group letters (group-letters.ts).
+    /** Whom a chat letter written now goes to, per member: none unless you may write here now. */
+    letterRecipients(id: string): ReadonlyMap<PeerId, readonly PeerId[]> {
+      const group = known(id)
+      if (group === undefined || roomSecretOf(group) === undefined || !ownActive(signer.id))
+        return new Map()
+      return groupLetterRecipients(group.view, group.held, me)
+    },
+    /**
+     * The devices a chat letter to `member` is sealed to when put again: none once its `list` no
+     * longer holds their newest add. `wait` while the group waits.
+     */
+    letterReput(id: string, member: PeerId, body: unknown): readonly PeerId[] | 'wait' {
+      const group = known(id)
+      if (group === undefined) return []
+      return groupLetterReput(group.view, group.held, me, member, listOfBody(body))
+    },
+    /**
+     * Where a chat letter to `member`'s `devices` goes: the tags (as `mail:space` picks them), the
+     * keys the group's book holds, and their statement's Lighthouses. None while there are no tags.
+     */
+    letterTo(id: string, member: PeerId, devices: readonly PeerId[]) {
+      const group = known(id)
+      if (group === undefined) return undefined
+      const under = tagsFor(group, { member, devices } as SpaceLetter, new Set())
+      if (under === undefined) return undefined
+      const book = group.held.books.get(member)
+      const keys = devices.flatMap((device) => {
+        const key = book?.keys.get(device)
+        return key === undefined ? [] : [key]
+      })
+      return { under, keys, lighthouses: book?.lighthouses?.list ?? [] }
+    },
+    /** The chain head now: the list a letter written now is under. */
+    listHead(id: string): ListHead | undefined {
+      const head = known(id)?.view.chain.at(-1)
+      return head === undefined ? undefined : { epoch: head.epoch, seq: head.seq }
+    },
+    /** Where a list is in the chain that counts; undefined when it isn't in it. */
+    listIndex(id: string, list: ListHead): number | undefined {
+      const at = known(id)?.view.chain.findIndex(
+        (entry) => entry.epoch === list.epoch && entry.seq === list.seq,
+      )
+      return at === undefined || at < 0 ? undefined : at
+    },
+    /** Each live member by where their newest live `add` is in the chain; the owner at -1. */
+    addedAt(id: string): ReadonlyMap<PeerId, number> {
+      const group = known(id)
+      const out = new Map<PeerId, number>()
+      if (group === undefined) return out
+      for (const [member, { incs }] of group.view.members) {
+        if (member === group.view.owner) {
+          out.set(member, -1)
+          continue
+        }
+        const live = new Set(incs)
+        const at = group.view.chain.findLastIndex(
+          (entry) => entry.kind === 'add' && entry.member === member && live.has(entry.inc),
+        )
+        if (at >= 0) out.set(member, at)
+      }
+      return out
+    },
+    /**
+     * Whether a chat letter counts here: from an active device of someone the group names, its
+     * sender that device's claimant, and not ahead of the device log held for them, which is
+     * asked for meanwhile. One that's under a list, or from a sender, this device's chain doesn't
+     * hold yet, or that comes while you aren't in the group as held here (an add of yours may be
+     * on its way), waits too, and this device's summary goes out, so what it lacks comes. One
+     * whose `from` isn't its sender's is forged: neither taken nor receipted.
+     */
+    checkLetter(id: string, letter: Letter): LetterVerdict {
+      const group = known(id)
+      // Not held yet: a welcome may still be on its way.
+      if (group === undefined) return 'wait'
+      if (letter.sender === self || letter.from === signer.id) return 'forged'
+      if (group.view.status === 'closed') return 'drop'
+      if (!rootsOf(group).has(letter.sender)) {
+        askSummary(group, letter.sender)
+        return 'wait'
+      }
+      const log = group.held.logs.get(letter.sender)
+      if (log === undefined || newerHead(letter.head, deviceLogHead(log))) {
+        askLog(group, letter.sender, letter.head)
+        return 'wait'
+      }
+      if (!deviceState(log).active.has(letter.from)) return 'forged'
+      const list = listOfBody(letter.body)
+      const listed =
+        list !== undefined &&
+        group.view.chain.some((entry) => entry.epoch === list.epoch && entry.seq === list.seq)
+      if (!isLive(group) || !listed) {
+        askSummary(group, letter.sender)
+        return 'wait'
+      }
+      // An identity key the group names writes for that identity alone.
+      return claimsOf(group)(letter.from).includes(letter.sender) ? 'take' : 'forged'
+    },
+    /**
+     * Entries that came by letter, or in a page from another of your devices, into a group's
+     * chat with the room's checks: through its session while one runs. False when the group isn't
+     * held.
+     */
+    async takeEntries(id: string, entries: readonly LogEntry[], page = false): Promise<boolean> {
+      const key = groupKey(id)
+      const spaces = deps.spaces
+      if (spaces?.has(key) === true) {
+        if (page) await spaces.takePage(id, entries)
+        else return spaces.takeEntries(key, entries)
+        return true
+      }
+      return serial(async () => {
+        const group = known(id)
+        if (group === undefined) return false
+        setLog(group, await mergeEntries(crypto, group.log, entries, counts(group)))
+        return true
+      })
+    },
+    /** The groups you're in, as `mail:sync` says them: each one's chat and read mark. */
+    chats(): readonly { readonly id: string; readonly log: ChatLog; readonly read?: ReadMark }[] {
+      return [...groups.values()].filter(isLive).map((group) => ({
+        id: group.id,
+        log: group.log,
+        ...(group.read === undefined ? {} : { read: group.read }),
+      }))
+    },
+    /** A read mark from another of your devices: the later wins. */
+    takeRead: (id: string, mark: ReadMark) =>
+      serial(async () => {
+        const group = known(id)
+        if (group === undefined) return
+        const read = laterMark(group.read, mark)
+        if (read === undefined || read === group.read) return
+        group.read = read
+        await save()
+        changed()
       }),
 
     // Your own devices: space cards in `mail:sync`.
@@ -1512,17 +1778,43 @@ export async function createGroupSpaces(deps: GroupDeps) {
     heard(key: string, event: SpaceSessionEvent) {
       const id = groupIdOf(key)
       const group = id === undefined ? undefined : known(id)
-      if (group === undefined) return
-      if (event.type === 'log') {
-        const before = new Set(group.log.entries.map((entry) => entry.sig))
-        group.log = event.log
-        void store.set(KEYS.log(key), event.log).catch(() => undefined)
-        const view = viewOf(group)
-        for (const entry of event.log.entries)
-          if (!before.has(entry.sig) && memberOf(group, entry.author) !== self)
-            deps.onMessage?.(view, entry)
+      if (group === undefined || id === undefined) return
+      switch (event.type) {
+        case 'log':
+          setLog(group, event.log)
+          return
+        case 'typing': {
+          if (!event.active) group.typing.delete(event.member)
+          else {
+            const until = deps.now() + GROUP_TYPING_MS
+            group.typing.set(event.member, until)
+            void deps.sleep?.(GROUP_TYPING_MS).then(() => {
+              if (group.typing.get(event.member) === until) {
+                group.typing.delete(event.member)
+                changed()
+              }
+            })
+          }
+          changed()
+          return
+        }
+        case 'presence':
+          group.presence.set(event.member, event.presence)
+          changed()
+          return
+        case 'has':
+          if (event.member !== self) deps.onHas?.(id, event.member, event.have)
+          return
+        case 'offline':
+          group.typing.delete(event.member)
+          group.presence.delete(event.member)
+          deps.onLeft?.(id, event.member)
+          changed()
+          return
+        case 'online':
+          changed()
+          return
       }
-      if (event.type === 'log' || event.type === 'online' || event.type === 'offline') changed()
     },
     connect: () =>
       serial(async () => {

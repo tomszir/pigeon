@@ -1,9 +1,30 @@
-// A group of three over the real internet (#309): Rook befriends Mika and Sam, makes Book Club
-// with both, and each takes the welcome from the official Lighthouses. They chat in the group's
-// rooms over the public relays, then Rook removes Sam, and Mika sees him go.
-import { type BrowserContext, expect, type Locator, type Page, test } from '@playwright/test'
+// A group of three over the real internet (#309, #311): Rook befriends Mika and Sam, makes Book
+// Club with both, and each takes the welcome from the official Lighthouses. They chat in the
+// group's rooms over the public relays. Sam closes Pigeon; Rook and Mika write, and their group
+// letters wait for him at his Lighthouses until he opens it again. Then Rook removes Sam, and
+// Mika sees him go.
+import {
+  type Browser,
+  type BrowserContext,
+  expect,
+  type Locator,
+  type Page,
+  test,
+} from '@playwright/test'
 
 const messengerOf = (page: Page) => page.getByRole('dialog', { name: 'Pigeon', exact: true })
+
+/**
+ * A browser whose Pigeon never sleeps behind its screen saver: a page left alone for five minutes
+ * while the public relays are slow would otherwise hide every window.
+ */
+async function awakeContext(browser: Browser): Promise<BrowserContext> {
+  const context = await browser.newContext()
+  await context.addInitScript({
+    content: "setInterval(() => document.dispatchEvent(new Event('pointermove')), 60000)",
+  })
+  return context
+}
 
 async function openMessenger(page: Page) {
   await page.getByRole('button', { name: 'Pigeon Messenger' }).first().dblclick()
@@ -54,9 +75,17 @@ async function takeWelcome(page: Page) {
   return page.getByRole('dialog', { name: 'Book Club - Group' })
 }
 
-test('three people make a group and remove one', async ({ browser }) => {
-  test.setTimeout(420_000)
-  const rookContext = await browser.newContext()
+/** Clicks Check Now in each Messenger that can, so mail moves without waiting for its schedule. */
+async function checkAll(...pages: Page[]) {
+  for (const page of pages) {
+    const check = messengerOf(page).getByRole('button', { name: 'Check Now' })
+    if ((await check.count()) > 0 && (await check.isEnabled())) await check.click()
+  }
+}
+
+test('three people make a group, write while one is away, and remove one', async ({ browser }) => {
+  test.setTimeout(720_000)
+  const rookContext = await awakeContext(browser)
   const rook = await rookContext.newPage()
   await rook.goto('/')
   const rookMessenger = await openMessenger(rook)
@@ -72,10 +101,11 @@ test('three people make a group and remove one', async ({ browser }) => {
     (await addFriend.locator('[data-invite-link]').getAttribute('data-invite-link')) ?? ''
 
   const first = await linkOf()
-  const mika = await befriend(rook, await browser.newContext(), first, 'Mika', addFriend)
+  const mika = await befriend(rook, await awakeContext(browser), first, 'Mika', addFriend)
   // Used, the code changes by itself: the next friend gets the new one.
   await expect.poll(linkOf).not.toBe(first)
-  const sam = await befriend(rook, await browser.newContext(), await linkOf(), 'Sam', addFriend)
+  const samContext = await awakeContext(browser)
+  const sam = await befriend(rook, samContext, await linkOf(), 'Sam', addFriend)
   await expect(rookMessenger.getByRole('button', { name: /Sam/ })).toBeVisible()
   // Long enough for each to hear the other's sealing key and Lighthouses.
   await rook.waitForTimeout(6000)
@@ -113,6 +143,51 @@ test('three people make a group and remove one', async ({ browser }) => {
       { timeout: 20_000 },
     )
   }).toPass({ timeout: 120_000 })
+
+  // Long enough for everyone's keys and Lighthouses to reach each other by `mail:space`.
+  await expect(samGroup.getByRole('list', { name: 'Chat' })).toContainText(
+    'Chapter one by Friday',
+    {
+      timeout: 120_000,
+    },
+  )
+  await checkAll(rook, mika, sam)
+  await rook.waitForTimeout(10_000)
+  await checkAll(rook, mika, sam)
+  await rook.waitForTimeout(10_000)
+
+  // Sam closes Pigeon. Rook and Mika write in the group; what they write waits for Sam by letter.
+  await sam.close()
+  const write = async (group: Locator, text: string) => {
+    await group.getByRole('textbox', { name: 'Message' }).fill(text)
+    await group.getByRole('button', { name: 'Send' }).click()
+    await expect(group.getByRole('list', { name: 'Chat' })).toContainText(text)
+  }
+  await write(rookGroup, "Who's bringing snacks?")
+  await write(mikaGroup, 'I will, Sam missed the last one')
+  await expect(rookGroup.getByRole('list', { name: 'Chat' })).toContainText(
+    'I will, Sam missed the last one',
+    { timeout: 60_000 },
+  )
+  // Rook's message says where it went: in a letter for Sam, once Sam's connection is gone.
+  await expect(rookGroup.getByRole('list', { name: 'Chat' })).toContainText('Mailed to Sam.', {
+    timeout: 120_000,
+  })
+
+  // Sam opens Pigeon again and finds both in the group's chat, though nobody wrote them to him live.
+  const samBack = await samContext.newPage()
+  await samBack.goto('/')
+  const samList = await openMessenger(samBack)
+  const samRow = samList.getByRole('button', { name: /Book Club/ })
+  await expect(samRow).toBeVisible({ timeout: 60_000 })
+  await samRow.dblclick()
+  const samAgain = samBack.getByRole('dialog', { name: 'Book Club - Group' })
+  const samChat = samAgain.getByRole('list', { name: 'Chat' })
+  await expect(async () => {
+    await checkAll(samBack, mika, rook)
+    await expect(samChat).toContainText("Who's bringing snacks?", { timeout: 10_000 })
+    await expect(samChat).toContainText('I will, Sam missed the last one', { timeout: 10_000 })
+  }).toPass({ timeout: 240_000 })
 
   // Rook removes Sam: gone from the list on Rook's side at once, and on Mika's soon after.
   await rookMembers

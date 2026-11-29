@@ -162,6 +162,7 @@ function setup(
       stopped?: () => boolean
       listOf?: () => Promise<RecipientList | undefined>
       lighthousesOf?: () => Promise<readonly LighthouseAddress[]>
+      onReceipt?: (sender: string, id: string, device: string) => void
     } = {},
   ) => {
     const signer = fakeSigner(name)
@@ -192,6 +193,7 @@ function setup(
         stopped: kept.stopped ?? (() => false),
         ...(kept.listOf === undefined ? {} : { listOf: kept.listOf }),
         ...(kept.lighthousesOf === undefined ? {} : { lighthousesOf: kept.lighthousesOf }),
+        ...(kept.onReceipt === undefined ? {} : { onReceipt: kept.onReceipt }),
       }),
     }
   }
@@ -290,6 +292,48 @@ describe('the mailbox', () => {
     await rookLooks()
     expect(answered).toHaveBeenCalledTimes(2)
     expect(await rook.mailbox.waitingOn()).toEqual([])
+  })
+
+  it('says a receipt is its sender’s only from a device their letter waited on, whoever it names', async () => {
+    const { address, device, recipient } = setup()
+    const onReceipt = vi.fn()
+    const rook = device('rook-laptop', 'rook', { onReceipt })
+    const ben = device('ben-phone', 'ben')
+    // Ann's phone, saying it's Ben: under a group's tags, any member can name another.
+    const forger = device('ann-phone', 'ben')
+    const toRook = await recipient(rook, 'rook')
+    const toBen = await recipient(ben, 'ben')
+    const id = 'LETTERIDLETTERID'
+    await rook.mailbox.send('letter', toBen, { text: 'Hi' }, { id })
+    await forger.mailbox.send('receipt' as never, toRook, { for: id }, { once: true })
+    const group: Source = { sender: undefined, secret, kinds: ['receipt'] }
+    await rook.mailbox.fetch([address], [group], async () => true)
+    expect(onReceipt).not.toHaveBeenCalled()
+    expect(await rook.mailbox.waitingOn()).toEqual([toBen])
+    // Ben's phone takes it and receipts it: that one says he has it.
+    const fromRook: Source = { sender: toRook.identity, secret, kinds: ['letter'], replyTo: toRook }
+    await ben.mailbox.fetch([address], [fromRook], async () => true)
+    await rook.mailbox.fetch([address], [group], async () => true)
+    expect(onReceipt).toHaveBeenCalledExactlyOnceWith(toBen.identity, id, ben.signer.id)
+    expect(await rook.mailbox.waitingOn()).toEqual([])
+  })
+
+  it('takes a letter once by its sender, device and id: one forged first under its id stands in for nothing', async () => {
+    const { address, device, recipient } = setup()
+    const rook = device('rook-laptop', 'rook')
+    // Ann's phone, saying it's Rook, gets in first under the id of Rook's letter.
+    const forger = device('ann-phone', 'rook')
+    const mika = device('mika-phone', 'mika')
+    const toMika = await recipient(mika, 'mika')
+    const id = 'SAMEIDSAMEIDSAME'
+    await forger.mailbox.send('letter', toMika, { text: 'forged' }, { id })
+    await rook.mailbox.send('letter', toMika, { text: 'real' }, { id })
+    const take = vi.fn(async (_source: Source, _letter: Letter) => true)
+    await mika.mailbox.fetch([address], [{ sender: undefined, secret, kinds: ['letter'] }], take)
+    expect(take.mock.calls.map(([, letter]) => letter.body)).toEqual([
+      { text: 'forged' },
+      { text: 'real' },
+    ])
   })
 
   it('keeps a letter sent during a fetch before it’s put, and puts it at the next start', async () => {
@@ -986,7 +1030,7 @@ describe('the tags a push registration names (ADR-0068)', () => {
     kinds: ['farewell', 'receipt', 'letter', 'rekey'],
   })
 
-  it('names every day from yesterday to 14 ahead, invites’ first, never your own', async () => {
+  it('names every day from yesterday to 14 ahead, invites’ first, groups’ last, never your own', async () => {
     const { device } = setup()
     const mika = device('mika-phone', 'mika')
     const own: Source = {
@@ -997,13 +1041,20 @@ describe('the tags a push registration names (ADR-0068)', () => {
     const invite: Source = { sender: undefined, secret, tags: 'invite-ask', kinds: ['invite'] }
     // Receipts and farewells only, from someone you removed: no bell comes under these.
     const removed: Source = { ...friend(9), kinds: ['receipt', 'farewell'] }
-    const prints = await mika.mailbox.tagsAhead([own, friend(1), removed, invite], NOON)
-    expect(prints).toHaveLength(2 * 16)
+    // A group's: anyone in it sends under it, so it has no sender either.
+    const group: Source = {
+      sender: undefined,
+      secret: base32Encode(new Uint8Array(32).fill(3)),
+      kinds: ['letter', 'receipt'],
+    }
+    const prints = await mika.mailbox.tagsAhead([group, own, friend(1), removed, invite], NOON)
+    expect(prints).toHaveLength(3 * 16)
     expect(prints.every((print) => /^[a-z2-7]{12}$/.test(print))).toBe(true)
-    // Invites' first, then the friend's.
+    // Invites' first, then the friend's, then the group's.
     const inviteOnly = await mika.mailbox.tagsAhead([invite], NOON)
     const friendOnly = await mika.mailbox.tagsAhead([friend(1)], NOON)
-    expect(prints).toEqual([...inviteOnly, ...friendOnly])
+    const groupOnly = await mika.mailbox.tagsAhead([group], NOON)
+    expect(prints).toEqual([...inviteOnly, ...friendOnly, ...groupOnly])
     // The friend's, by day: yesterday's first, 14 days ahead last.
     const tag = async (date: string) =>
       (await mailTag(fakeCrypto, new Uint8Array(32).fill(1), fakeSigner('mika').id, date)).slice(

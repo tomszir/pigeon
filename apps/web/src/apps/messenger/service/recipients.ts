@@ -38,6 +38,25 @@ export interface RecipientsDeps {
     member: PeerId,
     secret: boolean,
   ) => (device: PeerId) => boolean
+  /**
+   * A group chat letter's devices as they are now (group-letters.ts): `member`'s active devices
+   * while they're in the group and its `list` holds their newest add, none once they're out. Rejects while the group waits, so the
+   * letter is kept and nothing is put.
+   */
+  readonly groupLetterList?: (
+    space: string,
+    member: PeerId,
+    body: unknown,
+  ) => Promise<RecipientList>
+}
+
+/** The group a chat letter's body is for: its `log` is `space:<id>`. */
+export function groupOfLetter(body: unknown): string | undefined {
+  if (!isObject(body) || typeof body['log'] !== 'string') return undefined
+  const log = body['log']
+  if (!log.startsWith('space:')) return undefined
+  const id = log.slice('space:'.length)
+  return isSpaceId(id) ? id : undefined
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -104,6 +123,12 @@ export function createRecipients(deps: RecipientsDeps) {
   }): Promise<RecipientList | undefined> {
     const { to } = letter
     if (letter.kind === 'space') return groupList(letter)
+    // A group's chat letter: never to anyone it wasn't first sealed to, never once they're out.
+    const group = letter.kind === 'letter' ? groupOfLetter(letter.body) : undefined
+    if (group !== undefined)
+      return deps.groupLetterList === undefined
+        ? { devices: [], keys: [] }
+        : deps.groupLetterList(group, to.identity, letter.body)
     if (to.tags !== undefined) return undefined
     if (to.identity === self) {
       if (letter.kind === 'self' && isRemovalNotice(letter.body)) return undefined
