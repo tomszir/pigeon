@@ -67,6 +67,8 @@ export interface DevicesDeps {
   readonly signer: Signer
   readonly store: Store
   readonly clock: Clock
+  /** A friend's device log changed here, however it came. */
+  readonly onFriendLog?: ((log: DeviceLog) => void) | undefined
 }
 
 export async function loadDevices(deps: DevicesDeps) {
@@ -286,6 +288,7 @@ export async function loadDevices(deps: DevicesDeps) {
       friendLogs.set(id, merged)
       bump((n) => n + 1)
       await store.set(DEVICE_KEYS.friendDevices(id), merged)
+      deps.onFriendLog?.(merged)
       return true
     },
     friendLog,

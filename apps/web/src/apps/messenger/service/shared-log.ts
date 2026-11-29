@@ -408,7 +408,7 @@ export async function loadSharedLog(deps: SharedLogDeps): Promise<SharedLogKeepe
     // What it holds goes in every letter, and in one of its own only when the log shows a
     // friendship this device lacks and a device wasn't told since: that's how it asks for cards.
     // A device holding friendships says so once too, so your other devices send it their chats.
-    const asks = lacksCards() || (deps.chats !== undefined && holds.length > 0)
+    const asks = lacksCards() || lacksHeld() || (deps.chats !== undefined && holds.length > 0)
     const tell = asks && to.some((device) => cardPeer(device).told !== told)
     // Chats: what this device holds and has read of each, and the pages your devices lack.
     const { chats } = deps
@@ -553,6 +553,18 @@ export async function loadSharedLog(deps: SharedLogDeps): Promise<SharedLogKeepe
     return [...view().shown.values()].some((friendship) => !held.has(friendship.inc))
   }
 
+  /**
+   * Another device said it holds something this one doesn't (a group, which the log doesn't
+   * name): this device says what it holds, so that one sends its card.
+   */
+  function lacksHeld(): boolean {
+    if (deps.cards === undefined) return false
+    const held = new Set(deps.cards.holds())
+    return [...cardPeers.values()].some(
+      (peer) => peer.holds !== undefined && [...peer.holds].some((inc) => !held.has(inc)),
+    )
+  }
+
   /** `device` said which friendships it holds: what it lacks that this device can send goes soon. */
   async function heardHolds(device: PeerId, holds: ReadonlySet<string>) {
     const peer = cardPeer(device)
@@ -560,7 +572,12 @@ export async function loadSharedLog(deps: SharedLogDeps): Promise<SharedLogKeepe
     cardPeers.set(device, { ...peer, holds, carried })
     await keepHolds()
     const sendable = deps.cards?.sendable() ?? []
-    if (sendable.some((inc) => !holds.has(inc) && !carried.has(inc))) soon()
+    const held = new Set(deps.cards?.holds() ?? [])
+    if (
+      sendable.some((inc) => !holds.has(inc) && !carried.has(inc)) ||
+      [...holds].some((inc) => !held.has(inc) && peer.holds?.has(inc) !== true)
+    )
+      soon()
   }
 
   /** `device` said what it holds; `behind`, it holds more than this device does now. */

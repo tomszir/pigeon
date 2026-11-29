@@ -23,6 +23,7 @@ import {
   RemoveFriend,
   RenameFriend,
 } from '../apps/messenger/friend-dialogs/friend-dialogs.tsx'
+import { GroupWindow, NewGroup } from '../apps/messenger/groups/groups.tsx'
 import { JoinDevice } from '../apps/messenger/join-device/join-device.tsx'
 import { LinkDevice } from '../apps/messenger/link-device/link-device.tsx'
 import { LiveConversation } from '../apps/messenger/live-conversation/live-conversation.tsx'
@@ -108,6 +109,45 @@ export function createMessengerWindows(
       ),
     })
   }
+
+  const openGroup = (id: string) => {
+    const messenger = host.messenger()
+    const group = messenger?.group(id)
+    if (messenger === undefined || group === undefined) return
+    api.open(`group:${id}`, {
+      title: `${group.name} - Group`,
+      taskTitle: group.name,
+      icon: tangoIcon('network-workgroup', 16),
+      bounds: cascade(),
+      resizable: true,
+      content: (window) => {
+        messenger.markGroupRead(id)
+        return <GroupWindow messenger={messenger} id={id} onClose={window.close} />
+      },
+    })
+  }
+
+  const openNewGroup = () =>
+    api.open('new-group', {
+      title: 'New Group',
+      icon: tangoIcon('network-workgroup', 16),
+      bounds: { x: 260, y: 100, width: 320, height: 380 },
+      controls: { maximize: false },
+      content: (window) => (
+        <Show when={host.messenger()} fallback={<p>Pigeon is still starting...</p>} keyed>
+          {(messenger) => (
+            <NewGroup
+              messenger={messenger}
+              onClose={window.close}
+              onCreated={(id) => {
+                window.close()
+                openGroup(id)
+              }}
+            />
+          )}
+        </Show>
+      ),
+    })
 
   const openConversation = (contactId: string) => openFriendConversation(contactId)
 
@@ -426,6 +466,8 @@ export function createMessengerWindows(
           messenger={host.messenger()}
           problem={host.problem()}
           onOpenConversation={openConversation}
+          onOpenGroup={openGroup}
+          onNewGroup={openNewGroup}
           onAddFriend={(tab) => openAddFriend(undefined, tab)}
           menuFor={friendMenu}
           onBlockedPeople={openBlocked}

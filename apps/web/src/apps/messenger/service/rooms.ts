@@ -3,21 +3,28 @@
 // at a time. A room is joined once: the transport refuses a second join, so a session that wants
 // a room another holds (a farewell and a friendship back on one secret, say) goes without it
 // until that one leaves.
-import type { PairRoomSpec, PairSession, RoomName, Transport } from '@pigeon/core'
+import type { PairRoomSpec, Room, RoomName, Transport } from '@pigeon/core'
 import type { Clock } from '../../../platform/clock/clock.ts'
 
 /** How long before a room that couldn't be joined is tried again. */
 const ROOM_RETRY_MS = 5_000
 
+/** What a session in rooms does about them: a pair session's, a space session's, the self room's. */
+export interface Placed {
+  rooms(): readonly RoomName[]
+  addRoom(room: Room): void
+  removeRoom(name: RoomName): Promise<void>
+}
+
 export interface RoomPlaces {
   /** Where `session` should be from now on, then joins it there. */
-  place(session: PairSession, wanted: () => Promise<readonly PairRoomSpec[]>): Promise<void>
+  place(session: Placed, wanted: () => Promise<readonly PairRoomSpec[]>): Promise<void>
   /** Joins the rooms `session` should be in now and leaves the rest; nothing if it has no place. */
-  sync(session: PairSession): Promise<void>
+  sync(session: Placed): Promise<void>
   /** Every session with a place joins the rooms it should be in now, as after midnight. */
   syncAll(): Promise<void>
   /** `session` is closing: no place, and its rooms are free for another. */
-  forget(session: PairSession): void
+  forget(session: Placed): void
 }
 
 export function createRoomPlaces(deps: {
@@ -26,12 +33,12 @@ export function createRoomPlaces(deps: {
   readonly closed: () => boolean
 }): RoomPlaces {
   const { transport, clock } = deps
-  const places = new Map<PairSession, () => Promise<readonly PairRoomSpec[]>>()
-  const syncing = new Map<PairSession, Promise<void>>()
+  const places = new Map<Placed, () => Promise<readonly PairRoomSpec[]>>()
+  const syncing = new Map<Placed, Promise<void>>()
   /** Which session is in each room. */
-  const holders = new Map<RoomName, PairSession>()
+  const holders = new Map<RoomName, Placed>()
 
-  function sync(session: PairSession): Promise<void> {
+  function sync(session: Placed): Promise<void> {
     const place = places.get(session)
     if (place === undefined) return Promise.resolve()
     let retry = false

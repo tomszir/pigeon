@@ -18,6 +18,7 @@ import type { AddFriendTab } from '../add-friend/add-friend.tsx'
 import { waitingCount } from '../invite-links/invite-links.tsx'
 import { clockTime } from '../live-conversation/clock-text.ts'
 import { ProfileForm } from '../profile-form/profile-form.tsx'
+import type { GroupView } from '../service/group-spaces.ts'
 import type { SentAsk } from '../service/invite-links.ts'
 import type { FriendView, Messenger } from '../service/messenger.ts'
 import styles from './buddy-list.module.css'
@@ -27,6 +28,10 @@ export interface BuddyListProps {
   messenger: Messenger | undefined
   problem?: string | undefined
   onOpenConversation: (contactId: string) => void
+  /** Opens a group's window, by the group's id. */
+  onOpenGroup?: ((id: string) => void) | undefined
+  /** Contacts, New Group. */
+  onNewGroup?: (() => void) | undefined
   /** Opens Add a Friend, on one of its tabs if said. */
   onAddFriend: (tab?: AddFriendTab) => void
   /** What a friend's right-click menu offers. */
@@ -119,12 +124,42 @@ export const askRow = (ask: SentAsk): ContactRow => ({
   preview: { text: 'You asked to be friends' },
 })
 
+/** A group's row: its id as `space:<id>`, so it never meets a friend's. */
+export const GROUP_PREFIX = 'space:'
+export function groupRow(view: GroupView, context: ListContext = {}): ContactRow {
+  const last = view.log.entries[view.log.entries.length - 1]
+  const mine = last !== undefined && context.isMine?.(last.author) === true
+  const line = last?.text.split('\n')[0] ?? ''
+  const notes = [
+    view.status === 'waiting' ? '(waiting)' : '',
+    view.status === 'closed' ? '(closed)' : '',
+    view.addedBy !== undefined ? '(new)' : '',
+  ].filter((note) => note !== '')
+  const online = view.members.some((member) => !member.you && member.online)
+  return {
+    id: view.key,
+    name: view.name,
+    presence: online ? 'online' : 'offline',
+    ...(notes.length > 0 ? { note: notes.join(' ') } : {}),
+    preview:
+      last === undefined
+        ? { text: `${view.members.length} members` }
+        : {
+            text: mine ? `You: ${line}` : line,
+            ...(view.unread > 0 && !mine ? { kind: 'unread' as const } : {}),
+          },
+    ...(last === undefined ? {} : { time: shortWhen(last.at, context.now ?? Date.now()) }),
+    ...(view.unread > 0 ? { unread: view.unread } : {}),
+  }
+}
+
 export function friendGroups(
   friends: readonly FriendView[],
   muted: (view: FriendView) => boolean = () => false,
   avatars: ReadonlyMap<string, AvatarTraits> = new Map(),
   context: ListContext = {},
   asks: readonly SentAsk[] = [],
+  groups: readonly GroupView[] = [],
 ): readonly ContactGroup[] {
   // The latest chat first in each group, as a list of conversations has it.
   const latest = (view: FriendView) => view.log.entries[view.log.entries.length - 1]?.at ?? 0
@@ -137,6 +172,7 @@ export function friendGroups(
     { id: 'online', label: 'Online', contacts: online.map(row) },
     { id: 'offline', label: 'Offline', contacts: offline.map(row) },
     { id: 'asked', label: 'Asked, not added yet', contacts: asked.map(askRow) },
+    { id: 'groups', label: 'Groups', contacts: groups.map((view) => groupRow(view, context)) },
   ].filter((group) => group.contacts.length > 0)
 }
 
@@ -212,6 +248,10 @@ export function BuddyList(props: BuddyListProps) {
     // Someone you asked: what's become of it is in Add a Friend.
     if (id.startsWith(ASK_PREFIX)) {
       props.onAddFriend('enter')
+      return
+    }
+    if (id.startsWith(GROUP_PREFIX)) {
+      props.onOpenGroup?.(id.slice(GROUP_PREFIX.length))
       return
     }
     if (live()?.friend(id) !== undefined) props.onOpenConversation(id)
@@ -332,6 +372,11 @@ export function BuddyList(props: BuddyListProps) {
                 disabled: live() === undefined,
                 onSelect: props.onAddFriend,
               },
+              {
+                label: '&New Group...',
+                disabled: !named() || props.onNewGroup === undefined,
+                onSelect: () => props.onNewGroup?.(),
+              },
               { kind: 'separator' },
               {
                 label: '&Blocked People...',
@@ -411,6 +456,7 @@ export function BuddyList(props: BuddyListProps) {
                 avatars(),
                 { isMine: (author) => live()?.isMine(author) === true, now: clock() },
                 live()?.sentAsks() ?? [],
+                live()?.groups() ?? [],
               )}
               pictures
               selected={selected()}
@@ -419,7 +465,10 @@ export function BuddyList(props: BuddyListProps) {
               onMenu={
                 props.menuFor === undefined
                   ? undefined
-                  : (id, at) => (id.startsWith(ASK_PREFIX) ? undefined : openMenu(id, at))
+                  : (id, at) =>
+                      id.startsWith(ASK_PREFIX) || id.startsWith(GROUP_PREFIX)
+                        ? undefined
+                        : openMenu(id, at)
               }
               empty=""
             />
@@ -511,6 +560,12 @@ export function BuddyList(props: BuddyListProps) {
             <img src={tango('contact-new', 22)} alt="" width="22" height="22" />
             Add a Friend
           </button>
+          <Show when={props.onNewGroup !== undefined && named()}>
+            <button type="button" class={styles.task} onClick={() => props.onNewGroup?.()}>
+              <img src={tango('network-workgroup', 22)} alt="" width="22" height="22" />
+              New Group
+            </button>
+          </Show>
         </Show>
         <Show when={live()}>
           <button
