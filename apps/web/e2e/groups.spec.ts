@@ -92,7 +92,7 @@ test('three people make a group and remove one', async ({ browser }) => {
   await expect(async () => {
     const draft = rookGroup.getByRole('textbox', { name: 'Message' })
     await draft.fill('Chapter one by Friday')
-    await draft.press('Enter')
+    await rookGroup.getByRole('button', { name: 'Send' }).click()
     await expect(mikaGroup.getByRole('list', { name: 'Chat' })).toContainText(
       'Chapter one by Friday',
       { timeout: 20_000 },

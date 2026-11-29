@@ -309,6 +309,7 @@ export function GroupWindow(props: { messenger: Messenger; id: string; onClose: 
               <TextField
                 label="Message"
                 labelHidden
+                rows={2}
                 value={draft()}
                 onInput={setDraft}
                 onSubmit={send}
