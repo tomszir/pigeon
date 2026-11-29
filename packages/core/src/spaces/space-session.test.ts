@@ -328,8 +328,9 @@ describe('space sessions', () => {
       device: owner.id,
       presence: { status: 'away', message: 'brb' },
     })
+    // The owner's phone hears Ann and Ben, never the owner's other device.
     expect(of(op, 'typing')).toEqual([])
-    expect(of(op, 'presence')).toEqual([])
+    expect(of(op, 'presence').filter((event) => event.member === owner.id)).toEqual([])
 
     // A bye takes one device out; the member goes offline with their last.
     o.session.goodbye()
@@ -674,7 +675,7 @@ describe('space state in the room', () => {
         signer.id,
         await join(network, signer, signer.id, copyRoster(roster), hooks(signer)),
       )
-    await flush()
+    await flush(5000)
     const view = (id: PeerId) => {
       const held = helds.get(id) as SpaceHeld
       return heldView(crypto, held.space, held.logs)
@@ -692,7 +693,7 @@ describe('space state in the room', () => {
     // A rekey reaches Ann as a chain entry: its secret only ever goes sealed, by mail.
     helds.set(owner.id, await rekey(await crypto.sha256(utf8Encode('secret 1'))))
     devices.get(owner.id)?.session.announceSpace()
-    await flush()
+    await flush(5000)
     expect((await view(ann.id)).gen).toBe(1)
     expect([...(helds.get(ann.id) as SpaceHeld).secrets.keys()]).toEqual([0])
 

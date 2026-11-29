@@ -19,16 +19,14 @@ import { isSpaceId, MAX_SPACE_ENTRIES } from './space-entry.ts'
 import {
   absorbSpaceParts,
   bookJson,
-  MAX_BODY_TOMBS,
-  MAX_SPACE_LOGS,
   MAX_WELCOME_PAGES,
   plainDeviceLog,
-  readSpaceBooks,
   readSpaceSecret,
   type SpaceHeld,
   type SpaceParts,
   spaceOwnerOf,
 } from './space-mail.ts'
+import { MAX_BODY_TOMBS, MAX_SPACE_LOGS, readSpaceBooks } from './space-summary.ts'
 
 /** The most one card holds, beside the rest of a `mail:sync` letter. */
 export const SPACE_CARD_BYTES = 30_000

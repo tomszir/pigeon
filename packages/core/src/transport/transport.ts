@@ -12,6 +12,7 @@ export type RoomName =
   | `invite/v2:${string}`
   | `link/v2:${string}`
   | `self:${string}`
+  | `space:${string}`
   | `page:${string}`
   | 'lobby'
 

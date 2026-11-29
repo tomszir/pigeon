@@ -42,11 +42,11 @@ import {
   type SpaceHeld,
   type SpaceMailIn,
   type SpacePeer,
-  type SpaceSummary,
   sealingGen,
   spaceNews,
   takeSpaceMail,
 } from './space-mail.ts'
+import type { SpaceSummary } from './space-summary.ts'
 
 const crypto = fakeCrypto
 const seal = fakeSealCrypto(7)
