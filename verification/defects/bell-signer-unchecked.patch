@@ -3,15 +3,15 @@ test: packages/core src/mail/bell.test.ts
 expect: an unknown space or signer shows plain text
 
 diff --git i/packages/core/src/mail/bell.ts w/packages/core/src/mail/bell.ts
-index 6d49d39..506802d 100644
+index 48dcb6e..2163d1a 100644
 --- i/packages/core/src/mail/bell.ts
 +++ w/packages/core/src/mail/bell.ts
-@@ -202,7 +202,7 @@ export async function checkBell(
+@@ -232,7 +232,7 @@ async function verdictOf(
    if (ring.kind === 'invite') return plain('invite')
    if (Math.abs(context.now - letter.at) > BELL_DATED_MS) return plain('dated')
    const space = context.spaces.get(ring.space)
 -  if (space === undefined || !space.devices.includes(letter.from)) return plain('unknown')
 +  if (space === undefined) return plain('unknown')
    if (!context.names) return plain('names-off')
-   return { show: 'name', name: space.name, tag, key, repeat }
- }
+   return {
+     show: 'name',
