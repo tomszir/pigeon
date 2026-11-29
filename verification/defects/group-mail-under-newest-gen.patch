@@ -1,0 +1,17 @@
+defect: `mail:space` goes under the newest `gen` rather than the member's sealing `gen`, which their devices may not hold yet
+test: apps/web src/apps/messenger/service/group-spaces.model.test.ts
+expect: converges and keeps secrets
+
+diff --git a/apps/web/src/apps/messenger/service/group-spaces.ts b/apps/web/src/apps/messenger/service/group-spaces.ts
+index de5ab63..c35c598 100644
+--- a/apps/web/src/apps/messenger/service/group-spaces.ts
++++ b/apps/web/src/apps/messenger/service/group-spaces.ts
+@@ -901,7 +901,7 @@ export async function createGroupSpaces(deps: GroupDeps) {
+     // or a recovery's welcome): a friend's devices all read the pair tags.
+     if (friend && letter.devices.some((device) => group.peers.get(device)?.known === undefined))
+       return { kind: 'pair' }
+-    const gen = sealingGen(group.view, group.held, member, knownGens(group))
++    const gen = group.view.gen
+     if (friend && leftBehind(group, gen)) return { kind: 'pair' }
+     const space = (at: number) => {
+       const secret = group.held.secrets.get(at)

@@ -1,0 +1,17 @@
+defect: the writer never replaces the secret after a removal, so a removed member keeps reading
+test: apps/web src/apps/messenger/service/group-spaces.test.ts
+expect: makes a group, welcomes by mail
+
+diff --git a/apps/web/src/apps/messenger/service/group-spaces.ts b/apps/web/src/apps/messenger/service/group-spaces.ts
+index de5ab63..408d692 100644
+--- a/apps/web/src/apps/messenger/service/group-spaces.ts
++++ b/apps/web/src/apps/messenger/service/group-spaces.ts
+@@ -710,7 +710,7 @@ export async function createGroupSpaces(deps: GroupDeps) {
+     const news =
+       ended.some((end) => !keyed.ended.includes(end)) ||
+       gone.some((device) => !keyed.gone.includes(device))
+-    return news && rekeyNow(group)
++    return news && false
+   }
+ 
+   async function rekeyNow(group: Group): Promise<boolean> {
