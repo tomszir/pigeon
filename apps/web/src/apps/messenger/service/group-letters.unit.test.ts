@@ -91,7 +91,8 @@ function setup() {
   }
 }
 
-const entriesOf = (body: Json) => (body as { entries: LogEntry[] }).entries.map((e) => e.text)
+const entriesOf = (body: Json) =>
+  (body as unknown as { entries: LogEntry[] }).entries.map((e) => e.text)
 
 describe('group letters, one device', () => {
   it('mails each member their own blob under one id, naming the list, and says where each message stands', async () => {
