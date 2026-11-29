@@ -3,7 +3,7 @@
 // each of its recipient's devices and put at every Lighthouse they named, so one whose tab closed
 // before the put goes at the next start; it stays there, put again every few days, until each of
 // those devices sends a receipt or 30 days pass. Fetching asks each Lighthouse for
-// this identity's tags since the last time, opens what's there, takes each (sender, id) once,
+// this identity's tags since the last time, opens what's there, takes each (sender, device, id) once,
 // drops its own copy and sends a receipt back.
 import {
   base32Decode,
@@ -59,7 +59,7 @@ const KEYS = {
   outbox: 'mail-outbox',
   /** Per Lighthouse: the `list` cursor, and when this device last fetched there. */
   fetched: 'mail-fetched',
-  /** (sender, id) of letters already taken, with when, kept as long as mail can be. */
+  /** (sender, device, id) of letters already taken, with when, kept as long as mail can be. */
   seen: 'mail-seen',
 } as const
 
@@ -96,7 +96,7 @@ export interface MailboxDeps {
   readonly client: (address: LighthouseAddress) => LighthouseClient
   /** True once the Messenger has closed: nothing more is fetched, put or written. */
   readonly stopped: () => boolean
-  /** A receipt came: `device` of `sender` has letter `id`. */
+  /** A receipt came from `device` of `sender`, which their copy of letter `id` waited on. */
   readonly onReceipt?: ((sender: PeerId, id: string, device: PeerId) => void) | undefined
   /**
    * Where mail to `to` goes now, as far as this Pigeon knows and may reach: a letter to a friend
@@ -201,8 +201,8 @@ export interface Mailbox {
   /**
    * The prints of the tags a bell for this device can come under (ADR-0068, Registration), from
    * yesterday to 14 days after `at`: the tags of `sources` that take letters or invites, from
-   * anyone but yourself, since your own devices' mail never rings. Invites' first, then the rest
-   * in the order given, as waits keep them, MAX_PUSH_TAGS at most.
+   * anyone but yourself, since your own devices' mail never rings. Invites' first, then friends',
+   * then groups', each in the order given, as waits keep them, MAX_PUSH_TAGS at most.
    */
   tagsAhead(sources: readonly Source[], at: number): Promise<string[]>
   /**
@@ -676,16 +676,21 @@ export function createMailbox(deps: MailboxDeps): Mailbox {
           lighthouse: lighthouseOf,
         } of opened) {
           if (deps.stopped()) return completed
-          const key = `${letter.sender} ${letter.id}`
+          // By its device too: under a source anyone may send under, someone else's letter that
+          // names the same sender and id is another letter, and never stands in for this one.
+          const key = `${letter.sender} ${letter.from} ${letter.id}`
           if (letter.kind === 'receipt') {
             const body = letter.body as { for?: unknown }
             const fresh = taken[key] === undefined && typeof body?.for === 'string'
             const heard = fresh ? await received(letter.sender, letter.from, `${body.for}`) : 'none'
             if (heard === 'all') completed.push(letter.sender)
             // A receipt that ends a wait is news, as a letter is; one again, or for nothing, isn't.
-            if (heard !== 'none') answered?.()
-            if (taken[key] === undefined && typeof body?.for === 'string')
-              deps.onReceipt?.(letter.sender, body.for, letter.from)
+            // Only one from a device the letter to its sender waited on says they have it: under
+            // a group's tags, a member could otherwise say so of another.
+            if (heard !== 'none') {
+              answered?.()
+              deps.onReceipt?.(letter.sender, `${body.for}`, letter.from)
+            }
             taken[key] = at
           } else {
             const counted = taken[key] !== undefined || (await take(source, letter, lighthouseOf))
@@ -713,9 +718,13 @@ export function createMailbox(deps: MailboxDeps): Mailbox {
     },
     async tagsAhead(sources, at) {
       const ringing = ringingSources(sources)
+      // By what they're for: a group's source has no sender either, and comes after friends.
+      const invite = (source: Source) =>
+        source.tags === 'invite-ask' || source.tags === 'invite-answer'
       const ordered = [
-        ...ringing.filter((source) => source.sender === undefined),
-        ...ringing.filter((source) => source.sender !== undefined),
+        ...ringing.filter(invite),
+        ...ringing.filter((source) => !invite(source) && source.sender !== undefined),
+        ...ringing.filter((source) => !invite(source) && source.sender === undefined),
       ]
       const dates = Array.from({ length: PUSH_DAYS_AHEAD + 2 }, (_, i) =>
         utcDate(at + (i - 1) * DAY),
