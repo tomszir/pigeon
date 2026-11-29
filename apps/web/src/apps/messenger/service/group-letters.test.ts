@@ -18,6 +18,7 @@ import type { Store } from '../../../platform/storage/storage.ts'
 import {
   away,
   fakeClock,
+  linkDevice,
   messenger,
   NOON,
   never,
@@ -243,4 +244,60 @@ describe('a group letter in', () => {
     )
     expect(engine.checkLetter('AAAAAAAAAAAAAAAAAAAAAAAAAA', letter(ann, ann))).toBe('wait')
   })
+})
+
+describe('a group chat on your own devices', () => {
+  it('goes between them in mail:sync pages, with its read mark, as a pair chat does', async () => {
+    const network = createMemoryNetwork()
+    const clock = fakeClock(NOON)
+    const lighthouse = testLighthouse(clock)
+    const laptop = await messenger(network, 'rook', { clock, lighthouse })
+    const ann = await messenger(network, 'ann', { clock, lighthouse })
+    await laptop.messenger.setProfile({ handle: 'Rook', status: 'online', message: '' })
+    await ann.messenger.setProfile({ handle: 'Ann', status: 'online', message: '' })
+    await befriend(laptop, ann)
+    const { device: phone } = await linkDevice(network, laptop, 'rook-phone', clock, lighthouse)
+    const made = await laptop.messenger.createGroup('Walks', [ann.messenger.self])
+    if (!made.ok) throw new Error(made.error)
+    const id = made.value
+    for (let round = 0; round < 3; round += 1)
+      for (const one of [laptop, phone, ann]) {
+        await clock.tick(6000)
+        await one.messenger.checkMail()
+        await flush(400)
+      }
+    expect(phone.messenger.group(id)?.status).toBe('open')
+    for (const one of [laptop, phone, ann]) await away(one)
+
+    /** Opens alone, looks for mail, does `act`, waits for what it sends, and closes. */
+    const visit = async (name: string, store: Store, act?: (pigeon: Pigeon) => Promise<void>) => {
+      const pigeon = await messenger(createMemoryNetwork(), name, { clock, lighthouse, store })
+      for (let round = 0; round < 3; round += 1) {
+        await clock.tick(6000)
+        await pigeon.messenger.checkMail()
+        await flush(400)
+      }
+      await act?.(pigeon)
+      for (let round = 0; round < 3; round += 1) {
+        await clock.tick(31_000)
+        await flush(400)
+        await pigeon.messenger.checkMail()
+        await flush(400)
+      }
+      const seen = pigeon.messenger.group(id)
+      await away(pigeon)
+      return seen
+    }
+    await visit('ann', ann.store, (pigeon) => pigeon.messenger.sendGroup(id, 'Walk at nine?'))
+    // The laptop reads Ann's message and answers; the phone hears both from it.
+    await visit('rook', laptop.store, async (pigeon) => {
+      expect(texts(pigeon.messenger.group(id))).toEqual(['Walk at nine?'])
+      pigeon.messenger.markGroupRead(id)
+      await flush(400)
+      await pigeon.messenger.sendGroup(id, 'Yes, see you there')
+    })
+    const onPhone = await visit('rook-phone', phone.store)
+    expect(texts(onPhone)).toEqual(['Walk at nine?', 'Yes, see you there'])
+    expect(onPhone?.unread).toBe(0)
+  }, 60_000)
 })
