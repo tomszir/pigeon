@@ -373,14 +373,20 @@ export function createGroupLetters(deps: GroupLettersDeps) {
   }
 
   /**
-   * Whether `entry`, written under `list`, is `member`'s to be mailed: the list held their add
-   * already. Nothing written before they joined, or while they were out.
+   * Whether a message written under a list is `member`'s to be mailed: the list held their add
+   * already. Nothing written before they joined, or while they were out. Read once per run.
    */
-  function owed(id: string, list: ListHead | undefined, member: PeerId): boolean {
-    if (list === undefined) return false
-    const added = deps.groups.addedAt(id).get(member)
-    const at = deps.groups.indexOf(id, list)
-    return added !== undefined && at !== undefined && at >= added
+  function owedIn(id: string): (list: ListHead | undefined, member: PeerId) => boolean {
+    const added = deps.groups.addedAt(id)
+    const index = new Map<string, number | undefined>()
+    return (list, member) => {
+      if (list === undefined) return false
+      const spelled = `${list.epoch}/${list.seq}`
+      if (!index.has(spelled)) index.set(spelled, deps.groups.indexOf(id, list))
+      const at = index.get(spelled)
+      const from = added.get(member)
+      return from !== undefined && at !== undefined && at >= from
+    }
   }
 
   const outstanding = (state: GroupLetterState) =>
@@ -399,12 +405,13 @@ export function createGroupLetters(deps: GroupLettersDeps) {
       let state = await load(id)
       const online = new Set(deps.groups.online(id))
       const own = ownEntries(id)
+      const owed = owedIn(id)
       const due = new Map<PeerId, Set<number>>()
       for (const member of recipients.keys()) {
         if (online.has(member)) continue
         const from = covered(state, member)
         const missing = own.filter(
-          (entry) => entry.seq > from && owed(id, state.lists[String(entry.seq)], member),
+          (entry) => entry.seq > from && owed(state.lists[String(entry.seq)], member),
         )
         if (missing.length > 0) due.set(member, new Set(missing.map((entry) => entry.seq)))
       }
@@ -455,12 +462,11 @@ export function createGroupLetters(deps: GroupLettersDeps) {
     const state = await load(id)
     const online = new Set(deps.groups.online(id))
     const own = ownEntries(id)
+    const owed = owedIn(id)
     return [...recipients.keys()].some((member) => {
       if (online.has(member)) return false
       const from = covered(state, member)
-      return own.some(
-        (entry) => entry.seq > from && owed(id, state.lists[String(entry.seq)], member),
-      )
+      return own.some((entry) => entry.seq > from && owed(state.lists[String(entry.seq)], member))
     })
   }
 
