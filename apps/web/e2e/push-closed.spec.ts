@@ -1,7 +1,7 @@
 // Push while Pigeon is closed (ADR-0068), end to end through a real push service: Mika turns push
 // on, closes Pigeon, and Rook writes. Rook's put carries a bell to a Lighthouse on this computer,
 // which relays it through Google's or Mozilla's push service to Mika's browser, whose service
-// worker shows that Rook wrote. Opening Pigeon then shows the message.
+// worker shows a letter from Rook. Opening Pigeon then shows the message.
 //
 // The friend flow needs two browsers to meet over WebRTC, which headless Firefox doesn't here, so
 // it runs in Chromium. The second needs no friend: a put whose bell isn't a bell, under a tag Mika
@@ -226,7 +226,7 @@ test('a closed Pigeon shows that a friend wrote, and opening it shows the messag
     await chat.getByRole('button', { name: 'Send', exact: true }).click()
     await expect(chat).toContainText('Mailed.', { timeout: 60_000 })
 
-    // The push service brings the bell; the worker says who wrote, never what.
+    // The push service brings the bell; the worker says who it's from, never what.
     try {
       await expect
         .poll(async () => (await worker(mikaContext)).names, {
@@ -245,7 +245,7 @@ test('a closed Pigeon shows that a friend wrote, and opening it shows the messag
     }
     // Where the browser keeps what it showed (not a headless Chromium), it's the name alone.
     const { titles } = await worker(mikaContext)
-    if (titles.length > 0) expect(titles).toEqual(['Rook wrote'])
+    if (titles.length > 0) expect(titles).toEqual(['You have a letter from Rook'])
 
     // Opening Pigeon shows the message.
     const back = await mikaContext.newPage()

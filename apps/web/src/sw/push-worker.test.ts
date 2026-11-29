@@ -111,10 +111,12 @@ async function setup(options: { visible?: boolean; table?: boolean } = {}) {
 }
 
 describe('the service worker on a push', () => {
-  it('names who wrote, tagged by the chat, and remembers it was shown', async () => {
+  it('names the friend a letter is from, tagged by the chat, and remembers it was shown', async () => {
     const { deps, shown, bell, store } = await setup()
     await handlePush(deps, await bell())
-    expect(shown).toEqual([{ title: 'Toms wrote', tag: SPACE, open: SPACE, silent: false }])
+    expect(shown).toEqual([
+      { title: 'You have a letter from Toms', tag: SPACE, open: SPACE, silent: false },
+    ])
     expect(Object.keys((await store.get(WORKER_KEYS.shown)) as object)).toHaveLength(1)
   })
 
@@ -123,13 +125,20 @@ describe('the service worker on a push', () => {
     await handlePush(deps, await bell())
     tick(60_000)
     await handlePush(deps, await bell())
-    expect(shown[1]).toEqual({ title: 'Toms wrote', tag: SPACE, open: SPACE, silent: true })
+    expect(shown[1]).toEqual({
+      title: 'You have a letter from Toms',
+      tag: SPACE,
+      open: SPACE,
+      silent: true,
+    })
   })
 
   it('shows without sound while a Pigeon window is on screen', async () => {
     const { deps, shown, bell } = await setup({ visible: true })
     await handlePush(deps, await bell())
-    expect(shown).toEqual([{ title: 'Toms wrote', tag: SPACE, open: SPACE, silent: true }])
+    expect(shown).toEqual([
+      { title: 'You have a letter from Toms', tag: SPACE, open: SPACE, silent: true },
+    ])
   })
 
   it('says someone asked to be friends for an invite, tagged by the asker', async () => {
@@ -155,11 +164,11 @@ describe('the service worker on a push', () => {
     expect(await store.get(WORKER_KEYS.junk)).toBeUndefined()
   })
 
-  it('says who wrote in a group, under the group’s name, and opens the group', async () => {
+  it('names the group a letter is in, never who wrote it, and opens the group', async () => {
     const { deps, shown, bell } = await setup()
     await handlePush(deps, await bell({ kind: 'letter', space: GROUP, id: 'letter-0002' }))
     expect(shown).toEqual([
-      { title: 'Toms wrote', body: 'Book Club', tag: GROUP, open: GROUP, silent: false },
+      { title: 'New letter in Book Club', tag: GROUP, open: GROUP, silent: false },
     ])
   })
 
@@ -179,7 +188,7 @@ describe('the service worker on a push', () => {
     expect(shown).toEqual([{ title: NOTICE.plain, tag: GROUP, open: GROUP, silent: false }])
   })
 
-  it('falls back to the group’s name when the table names no writer for the device', async () => {
+  it('names the group the same when the table names no writer for the device', async () => {
     const { deps, shown, bell, store } = await setup()
     const table = (await store.get(PUSH_TABLE)) as PushTable
     await store.set(PUSH_TABLE, {
@@ -188,7 +197,7 @@ describe('the service worker on a push', () => {
     })
     await handlePush(deps, await bell({ kind: 'letter', space: GROUP, id: 'letter-0005' }))
     expect(shown).toEqual([
-      { title: NOTICE.group, body: 'Book Club', tag: GROUP, open: GROUP, silent: false },
+      { title: NOTICE.letterIn('Book Club'), tag: GROUP, open: GROUP, silent: false },
     ])
   })
 
