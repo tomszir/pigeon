@@ -1,0 +1,17 @@
+defect: a letter's `head` counts epoch 0's entries after a recovery, so members hold the new writer's `mail:space`, its `pin` among them
+test: apps/web src/apps/messenger/service/group-spaces.test.ts
+expect: pins it, by mail
+
+diff --git a/apps/web/src/apps/messenger/service/service.ts b/apps/web/src/apps/messenger/service/service.ts
+index d9d5411..084a2ca 100644
+--- a/apps/web/src/apps/messenger/service/service.ts
++++ b/apps/web/src/apps/messenger/service/service.ts
+@@ -457,7 +457,7 @@ export async function createMessenger(deps: MessengerDeps) {
+           random: deps.random,
+           client: (address) => lighthouseClient(address) as LighthouseClient,
+           // The current epoch's length, as a group member compares it (`takeSpaceMail`).
+-          head: () => deviceLogHead(devices.own()),
++          head: () => ({ epoch: devices.epoch(), seq: devices.own().entries.length }),
+           stopped: () => closed,
+           lighthousesOf: async (id) =>
+             friend(id) === undefined
