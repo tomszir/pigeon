@@ -19,9 +19,9 @@
 // |     | Show Names off                                                                | plain                      | no   |
 // |     | otherwise                                                                     | the space's name           | no   |
 //
-// A group's entry in the table also names who each of its devices writes as (#314), so a named
-// notice says "Toms wrote" with the group's name. The writer comes from the table by the signing
-// device, never from the bell.
+// A group's entry in the table also names who each of its devices writes as (#314), which tells a
+// group's notice ("New letter in <group>") from a friend's ("You have a letter from <name>"). The
+// writer comes from the table by the signing device, never from the bell.
 //
 // Plain is "Pigeon: new mail" (or "Someone asked to be friends" for an invite), and a
 // notification's tag is the space's id, or for an invite the asker's identity, so a repeat

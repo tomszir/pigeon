@@ -250,8 +250,8 @@ Unread messages from a friend that came by letter are one panel when the chat op
 
 A group's window is laid out as a friend's conversation is (`apps/messenger/groups/`):
 
-- The same menus: File (Close), Edit (Clear my draft), Actions, Tools (Font..., greyed) and Help. Actions has Members..., Add Friend... and Rename Group... (on the device that writes your list), Mute... or Unmute, then Leave Group... or, for its owner, Close Group....
-- Leave Group and Close Group ask first, in a warning box of their own, and never sit by Send. Rename and Mute are small windows too, Mute with Mute Friend's choices. A group's row in the buddy list has a right-click menu with the same.
+- The same menus: File (Close), Edit (Clear my draft), Actions, Tools (Font..., greyed) and Help. Actions has Members..., Add Friend... and Rename Group... (on the device that writes your list), then Leave Group... or, for its owner, Close Group....
+- Leave Group and Close Group ask first, in a warning box of their own, and never sit by Send. Rename is a small window too. Leaving takes the group off your list and closes its window. A closed group stays listed with its chat to read. A group's row in the buddy list has a right-click menu with the same.
 - The toolbar has Members, which opens who's in it (with Remove, and Add on the device that writes your list) in a drawer over the chat, closed when the window opens, and Invite, which opens it on its friend picker. Send Files sits greyed on the desktop.
 - The "To:" line is the group's name and how many are in it, beside the group's icon in a 32px display-picture frame with a dot lit while anyone else is online. Under it, "2 online, encrypted" in green, or "offline".
 - The notice that someone added you and the check after an owner recovery sit over the chat, only while they apply. The status bar says how messages travel ("Messages go straight to who's here and wait as letters for the rest.").

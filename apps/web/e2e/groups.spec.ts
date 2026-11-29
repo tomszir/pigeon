@@ -150,7 +150,7 @@ test('three people make a group, write while one is away, and remove one', async
   const mikaMembers = mikaGroup.getByRole('list', { name: 'Members' })
   await expect(mikaMembers.getByRole('listitem')).toHaveCount(3)
   // Leaving is in Actions, behind a window that asks first, never beside Send.
-  await expect(mikaGroup.getByRole('button', { name: /Leave|Close group/ })).toHaveCount(0)
+  await expect(mikaGroup.getByRole('button', { name: /leave|close group/i })).toHaveCount(0)
 
   // Who joined, as lines in the chat, from the group's chain.
   const mikaChat = chatOf(mikaGroup)

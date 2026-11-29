@@ -279,7 +279,7 @@ it('lists groups apart, by their `space:` key, saying who added you and when one
   expect(groups.map((one) => one.id)).toEqual(['groups'])
 })
 
-it("says who's typing in a group in place of its last message, and when it's muted", () => {
+it("says who's typing in a group in place of its last message", () => {
   const typing = group({
     members: [
       {
@@ -317,17 +317,6 @@ it("says who's typing in a group in place of its last message, and when it's mut
     },
   })
   expect(groupRow(typing).preview).toEqual({ text: 'Ren is typing...', kind: 'typing' })
-  expect(groupRow(group({}), {}, true).note).toBe('(muted)')
-  const muted = friendGroups(
-    [],
-    () => false,
-    new Map(),
-    {},
-    [],
-    [group({})],
-    () => true,
-  )
-  expect(muted[0]?.contacts[0]?.note).toBe('(muted)')
 })
 
 it("draws a group's icon in the frame a friend's bird has, with its dot", () => {
@@ -363,5 +352,6 @@ it("opens a group's own menu on a right-click of its row", () => {
   ))
   fireEvent.contextMenu(screen.getByRole('button', { name: /Book Club/ }))
   expect(menuFor).toHaveBeenCalledWith('space:g')
+  expect(screen.getByRole('menu', { name: 'Group menu' })).toBeTruthy()
   expect(screen.getByRole('menuitem', { name: 'Open Group' })).toBeTruthy()
 })

@@ -10,12 +10,22 @@
   padding: 12px;
 }
 
-/* The notices and the members drawer, between the "To:" line and the chat; empty, it takes no room. */
+/* The notices and the members drawer, between the "To:" line and the chat; empty, it takes no room.
+   On a short screen or over a keyboard they scroll in their own strip, so the chat and the compose
+   box stay in view. */
 .sheets {
   display: flex;
+  flex: none;
   flex-direction: column;
   gap: 4px;
+  min-height: 0;
+  max-height: 45%;
+  overflow-y: auto;
   margin: 0 3px;
+}
+
+.sheets > * {
+  flex: none;
 }
 
 .sheets > :last-child {

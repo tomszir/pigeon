@@ -23,12 +23,10 @@ import {
   RemoveFriend,
   RenameFriend,
 } from '../apps/messenger/friend-dialogs/friend-dialogs.tsx'
-import { groupMuted } from '../apps/messenger/groups/group-chat.ts'
 import {
   canLeaveGroup,
   GroupWindow,
   LeaveGroup,
-  MuteGroup,
   NewGroup,
   RenameGroup,
 } from '../apps/messenger/groups/groups.tsx'
@@ -139,9 +137,7 @@ export function createMessengerWindows(
             onClose={window.close}
             onAbout={openAbout}
             onRename={() => openRenameGroup(id)}
-            onMute={() => openMuteGroup(id)}
             onLeave={() => openLeaveGroup(id)}
-            now={now}
           />
         )
       },
@@ -170,10 +166,6 @@ export function createMessengerWindows(
     groupDialog('rename-group', id, 'Rename Group', { width: 340, height: 190 }, (m, close) => (
       <RenameGroup messenger={m} id={id} onClose={close} />
     ))
-  const openMuteGroup = (id: string) =>
-    groupDialog('mute-group', id, 'Mute Group', { width: 360, height: 230 }, (m, close) => (
-      <MuteGroup messenger={m} id={id} onClose={close} now={now} />
-    ))
   const openLeaveGroup = (id: string) => {
     const owner = host.messenger()?.group(id)?.isOwner === true
     groupDialog(
@@ -181,10 +173,20 @@ export function createMessengerWindows(
       id,
       owner ? 'Close Group' : 'Leave Group',
       { width: 400, height: 200 },
-      (m, close) => <LeaveGroup messenger={m} id={id} onClose={close} />,
+      (m, close) => (
+        <LeaveGroup
+          messenger={m}
+          id={id}
+          onClose={() => {
+            close()
+            // Left, it's gone from your list, so its window goes too.
+            if (!m.groups().some((group) => group.id === id)) api.close(`group:${id}`)
+          }}
+        />
+      ),
     )
   }
-  /** A group's row menu in the list: open it, mute it, rename it, leave or close it. */
+  /** A group's row menu in the list: open it, rename it, leave or close it. */
   const groupMenu = (id: string): readonly MenuEntry[] => {
     const messenger = host.messenger()
     const view = messenger?.group(id)
@@ -194,10 +196,6 @@ export function createMessengerWindows(
       ...(view.canWrite && view.status === 'open'
         ? [{ label: 'Re&name...', onSelect: () => openRenameGroup(id) }]
         : []),
-      { kind: 'separator' },
-      groupMuted(view, now())
-        ? { label: 'Un&mute', onSelect: () => void messenger.muteGroup(id, undefined) }
-        : { label: '&Mute...', onSelect: () => openMuteGroup(id) },
       ...(canLeaveGroup(view)
         ? [
             { kind: 'separator' } as const,

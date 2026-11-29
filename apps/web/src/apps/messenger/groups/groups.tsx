@@ -1,7 +1,7 @@
 // Groups in the Messenger (#309, ADR-0067): New Group, and a group's window, laid out as a
 // friend's conversation is (menus, toolbar, the "To:" line, the chat, the compose box and a
-// status bar), with who's in it, Add and Remove in a drawer the toolbar opens. Rename, Mute and
-// Leave or Close are small windows of their own, Leave and Close asking first. The window has
+// status bar), with who's in it, Add and Remove in a drawer the toolbar opens. Rename and Leave
+// or Close are small windows of their own, Leave and Close asking first. The window has
 // the notice that someone added you, the check after an owner recovery, and the chat in #237's
 // panels (#313, group-chat.ts): each member in their colour, a mark on each message of yours that
 // opens who has it (#311), the group's changes as lines, one envelope for letters that came
@@ -28,10 +28,9 @@ import chat from '../conversation/conversation.module.css'
 import { FriendAvatar } from '../friend-avatar/friend-avatar.tsx'
 import { Dialog } from '../friend-dialogs/friend-dialogs.tsx'
 import { letterSections, readAtOpen } from '../live-conversation/panels.ts'
-import { MUTED_FOREVER } from '../service/friends.ts'
 import type { GroupError, GroupView } from '../service/group-spaces.ts'
 import type { Messenger } from '../service/messenger.ts'
-import { groupChat, groupMuted, memberColours, typingText } from './group-chat.ts'
+import { groupChat, memberColours, typingText } from './group-chat.ts'
 import styles from './groups.module.css'
 
 /** What a change that didn't go through says. */
@@ -241,57 +240,6 @@ export function RenameGroup(props: GroupDialogProps) {
   )
 }
 
-const MUTE_CHOICES = [
-  { id: 'hour', label: 'For &1 hour', ms: 60 * 60 * 1000 },
-  { id: 'eight', label: 'For &8 hours', ms: 8 * 60 * 60 * 1000 },
-  { id: 'day', label: 'For a &day', ms: 24 * 60 * 60 * 1000 },
-  { id: 'forever', label: '&Until I unmute it', ms: undefined },
-] as const
-
-/** M&ute...: how long the group stays quiet, as Mute Friend asks. */
-export function MuteGroup(props: GroupDialogProps & { now: () => number }) {
-  const [choice, setChoice] = createSignal<(typeof MUTE_CHOICES)[number]['id']>('hour')
-  const wide = useLayout() === 'phone' ? styles.wide : undefined
-  const save = () => {
-    const picked = MUTE_CHOICES.find((option) => option.id === choice())
-    const until = picked?.ms === undefined ? MUTED_FOREVER : props.now() + picked.ms
-    void props.messenger.muteGroup(props.id, until).then(props.onClose)
-  }
-  return (
-    <Show when={props.messenger.group(props.id)} fallback={<GroupGone onClose={props.onClose} />}>
-      {(view) => (
-        <Dialog
-          buttons={
-            <>
-              <Button label="&Mute" isDefault onClick={save} class={wide} />
-              <Button label="Cancel" onClick={props.onClose} class={wide} />
-            </>
-          }
-        >
-          <p class={styles.lead}>
-            Messages in {view().name} still arrive, but no balloons pop up for them.
-          </p>
-          <div class={styles.choices} role="radiogroup" aria-label="Mute for">
-            <For each={MUTE_CHOICES}>
-              {(option) => (
-                <Check
-                  kind="radio"
-                  name="mute-group-for"
-                  label={option.label}
-                  checked={choice() === option.id}
-                  onChange={(on) => {
-                    if (on) setChoice(option.id)
-                  }}
-                />
-              )}
-            </For>
-          </div>
-        </Dialog>
-      )}
-    </Show>
-  )
-}
-
 /** &Leave Group... or, for its owner, Close &Group...: asked first, never on one click. */
 export function LeaveGroup(props: GroupDialogProps) {
   const [error, setError] = createSignal<string | undefined>()
@@ -314,8 +262,8 @@ export function LeaveGroup(props: GroupDialogProps) {
             when={view().isOwner}
             fallback={
               <p>
-                Leave <strong>{view().name}</strong>? Its new messages stop coming to you, and only{' '}
-                {view().ownerName} can add you again. Its chat stays here to read.
+                Leave <strong>{view().name}</strong>? It leaves your list, and you won't get its new
+                messages unless {view().ownerName} adds you again.
               </p>
             }
           >
@@ -338,12 +286,8 @@ export interface GroupWindowProps {
   onAbout?: (() => void) | undefined
   /** Re&name Group...: the small window that renames it. */
   onRename?: (() => void) | undefined
-  /** M&ute...: the small window that asks for how long. */
-  onMute?: (() => void) | undefined
   /** &Leave Group... or Close &Group...: the small window that asks first. */
   onLeave?: (() => void) | undefined
-  /** Now, for whether it's muted. */
-  now?: (() => number) | undefined
 }
 
 /**
@@ -421,7 +365,8 @@ export function GroupWindow(props: GroupWindowProps) {
   const readOnlyText = (current: GroupView) => {
     if (current.status === 'closed')
       return 'This group is closed. Its chat stays here to read, and nobody can write in it.'
-    if (!current.live) return "You're no longer in this group. Its chat stays here to read."
+    if (!current.live)
+      return "You're no longer in this group. Its chat shows here only while this window stays open."
     if (current.review !== undefined)
       return 'Check everyone in it above to open the group again. You can write once it opens.'
     if (current.status === 'waiting')
@@ -430,14 +375,15 @@ export function GroupWindow(props: GroupWindowProps) {
   }
   /** How the group is reached now, under the "To:" line. */
   const routeText = (current: GroupView) => {
-    if (current.status === 'waiting') return "waiting for owner's new device"
+    if (current.status === 'waiting')
+      return current.isOwner
+        ? 'waiting for your new device'
+        : `waiting for ${current.ownerName}'s new device`
     const online = othersOnline(current)
     return online > 0 ? `${online} online, encrypted` : 'offline'
   }
-  /** The status bar: how what you write travels, or where the group's changes are made. */
+  /** The status bar: how what you write travels. */
   const statusText = (current: GroupView) => {
-    if (current.writerDevice !== undefined)
-      return `Add people, rename and close this group from ${current.writerDevice}, the device that made your list. You can remove people from here.`
     if (!current.canChat) return 'Read only.'
     return othersOnline(current) > 0
       ? "Messages go straight to who's here and wait as letters for the rest."
@@ -456,14 +402,6 @@ export function GroupWindow(props: GroupWindowProps) {
           },
         ]
       : []),
-    { kind: 'separator' },
-    groupMuted(current, props.now?.() ?? Date.now())
-      ? { label: '&Unmute', onSelect: () => void props.messenger.muteGroup(props.id, undefined) }
-      : {
-          label: 'M&ute...',
-          disabled: props.onMute === undefined,
-          onSelect: () => props.onMute?.(),
-        },
     ...(canLeaveGroup(current)
       ? [
           { kind: 'separator' } as const,
@@ -607,6 +545,14 @@ export function GroupWindow(props: GroupWindowProps) {
                     )}
                   </For>
                 </ul>
+                <Show when={current().writerDevice}>
+                  {(writer) => (
+                    <p class={styles.note}>
+                      Add people, rename and close this group from {writer()}, the device that made
+                      your list. You can remove people from here.
+                    </p>
+                  )}
+                </Show>
                 <Show when={changeable(current())}>
                   <div class={styles.row} ref={addRow}>
                     <Select

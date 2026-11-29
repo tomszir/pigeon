@@ -15,7 +15,7 @@ import { Menu, type MenuEntry } from '../../../ui/menu/menu.tsx'
 import { MenuBar } from '../../../ui/menu-bar/menu-bar.tsx'
 import { StatusBar } from '../../../ui/status-bar/status-bar.tsx'
 import type { AddFriendTab } from '../add-friend/add-friend.tsx'
-import { groupMuted, typingText } from '../groups/group-chat.ts'
+import { typingText } from '../groups/group-chat.ts'
 import { waitingCount } from '../invite-links/invite-links.tsx'
 import { clockTime } from '../live-conversation/clock-text.ts'
 import { ProfileForm } from '../profile-form/profile-form.tsx'
@@ -130,7 +130,7 @@ export const askRow = (ask: SentAsk): ContactRow => ({
  * the frame a friend's bird has, lit while anyone else in it is online.
  */
 export const GROUP_PREFIX = 'space:'
-export function groupRow(view: GroupView, context: ListContext = {}, muted = false): ContactRow {
+export function groupRow(view: GroupView, context: ListContext = {}): ContactRow {
   const last = view.log.entries[view.log.entries.length - 1]
   const mine = last !== undefined && context.isMine?.(last.author) === true
   const line = last?.text.split('\n')[0] ?? ''
@@ -138,7 +138,6 @@ export function groupRow(view: GroupView, context: ListContext = {}, muted = fal
     view.status === 'waiting' ? '(waiting)' : '',
     view.status === 'closed' ? '(closed)' : '',
     view.addedBy !== undefined ? '(new)' : '',
-    muted ? '(muted)' : '',
   ].filter((note) => note !== '')
   const online = view.members.some((member) => !member.you && member.online)
   const typing = typingText(view)
@@ -169,7 +168,6 @@ export function friendGroups(
   context: ListContext = {},
   asks: readonly SentAsk[] = [],
   groups: readonly GroupView[] = [],
-  mutedGroup: (view: GroupView) => boolean = () => false,
 ): readonly ContactGroup[] {
   // The latest chat first in each group, as a list of conversations has it.
   const latest = (view: FriendView) => view.log.entries[view.log.entries.length - 1]?.at ?? 0
@@ -185,7 +183,7 @@ export function friendGroups(
     {
       id: 'groups',
       label: 'Groups',
-      contacts: groups.map((view) => groupRow(view, context, mutedGroup(view))),
+      contacts: groups.map((view) => groupRow(view, context)),
     },
   ].filter((group) => group.contacts.length > 0)
 }
@@ -471,7 +469,6 @@ export function BuddyList(props: BuddyListProps) {
                 { isMine: (author) => live()?.isMine(author) === true, now: clock() },
                 live()?.sentAsks() ?? [],
                 live()?.groups() ?? [],
-                (view) => groupMuted(view, clock()),
               )}
               pictures
               selected={selected()}
@@ -516,7 +513,7 @@ export function BuddyList(props: BuddyListProps) {
         <Show when={menu()}>
           {(at) => (
             <Menu
-              label="Friend menu"
+              label={at().id.startsWith(GROUP_PREFIX) ? 'Group menu' : 'Friend menu'}
               entries={props.menuFor?.(at().id) ?? []}
               onClose={() => setMenu(undefined)}
               style={{ left: `${at().x}px`, top: `${at().y}px` }}

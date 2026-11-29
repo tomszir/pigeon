@@ -9,7 +9,6 @@ import { tango } from '../../../ui/icons/icons.ts'
 import type { MessageEntry, SectionEntry } from '../../../ui/transcript/entries.ts'
 import { clockTime } from '../live-conversation/clock-text.ts'
 import { letterSections, readAtOpen } from '../live-conversation/panels.ts'
-import { MUTED_FOREVER } from '../service/friends.ts'
 import type { GroupDelivery } from '../service/group-letters.ts'
 import type { GroupEvent, GroupMember, GroupView } from '../service/group-spaces.ts'
 import type { Messenger } from '../service/messenger.ts'
@@ -23,7 +22,7 @@ import {
   namesText,
   typingText,
 } from './group-chat.ts'
-import { GroupWindow, LeaveGroup, MuteGroup, RenameGroup } from './groups.tsx'
+import { GroupWindow, LeaveGroup, RenameGroup } from './groups.tsx'
 
 const NOON = Date.parse('2026-11-24T12:00:00Z')
 const MINUTE = 60_000
@@ -606,7 +605,9 @@ describe('why nothing can be written', () => {
         members: [member('o', 'Rook', { owner: true }), member('s', 'Sam')],
       }),
     )
-    expect(text).toContain("You're no longer in this group. Its chat stays here to read.")
+    expect(text).toContain(
+      "You're no longer in this group. Its chat shows here only while this window stays open.",
+    )
     expect(text.some((one) => one.includes('You can write again'))).toBe(false)
   })
 
@@ -665,7 +666,7 @@ describe('typing and a closed group', () => {
 describe("a group's window, laid out as a friend's conversation", () => {
   const open = (view: GroupView, self = 'o') => {
     const world = stub(view, new Map(), self)
-    const calls = { close: vi.fn(), about: vi.fn(), rename: vi.fn(), mute: vi.fn(), leave: vi.fn() }
+    const calls = { close: vi.fn(), about: vi.fn(), rename: vi.fn(), leave: vi.fn() }
     render(() => (
       <GroupWindow
         messenger={world.messenger}
@@ -673,9 +674,7 @@ describe("a group's window, laid out as a friend's conversation", () => {
         onClose={calls.close}
         onAbout={calls.about}
         onRename={calls.rename}
-        onMute={calls.mute}
         onLeave={calls.leave}
-        now={() => NOON}
       />
     ))
     return { ...world, ...calls }
@@ -719,8 +718,8 @@ describe("a group's window, laid out as a friend's conversation", () => {
     ).toBeTruthy()
   })
 
-  it("says it waits for the owner's new device, and where changes are made", () => {
-    open(
+  it('says whose new device it waits for, and where changes are made, in Members', () => {
+    const { setView } = open(
       group({
         status: 'waiting',
         canChat: false,
@@ -728,8 +727,13 @@ describe("a group's window, laid out as a friend's conversation", () => {
         writerDevice: 'Laptop',
       }),
     )
-    expect(screen.getByText("waiting for owner's new device")).toBeTruthy()
+    expect(screen.getByText('waiting for your new device')).toBeTruthy()
+    expect(screen.getByText('Read only.')).toBeTruthy()
+    expect(screen.queryByText(/from Laptop, the device that made your list/)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Members' }))
     expect(screen.getByText(/from Laptop, the device that made your list/)).toBeTruthy()
+    setView(asMember({ status: 'waiting', canChat: false }))
+    expect(screen.getByText("waiting for Rook's new device")).toBeTruthy()
   })
 
   it('keeps who is in it in a drawer, closed until Members opens it', () => {
@@ -796,15 +800,13 @@ describe("a group's window, laid out as a friend's conversation", () => {
     expect(screen.queryByRole('menuitem', { name: 'Leave Group...' })).toBeNull()
   })
 
-  it('renames and mutes through their windows, unmutes at once, and has File and Help', () => {
+  it('renames through its window, offers no Mute yet, and has File and Help', () => {
     const first = open(group())
     pick('Actions', 'Rename Group...')
     expect(first.rename).toHaveBeenCalledOnce()
-    pick('Actions', 'Mute...')
-    expect(first.mute).toHaveBeenCalledOnce()
-    first.setView(group({ mutedUntil: MUTED_FOREVER }))
-    pick('Actions', 'Unmute')
-    expect(first.messenger.muteGroup).toHaveBeenCalledWith('g', undefined)
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Actions' }))
+    expect(screen.queryByRole('menuitem', { name: /mute/i })).toBeNull()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Actions' }))
     pick('File', 'Close')
     expect(first.close).toHaveBeenCalledOnce()
     pick('Help', 'About Pigeon')
@@ -828,7 +830,9 @@ describe("a group's small windows", () => {
     )
     const onClose = vi.fn()
     render(() => <LeaveGroup messenger={messenger} id="g" onClose={onClose} />)
-    expect(screen.getByText(/only Rook can add you again/)).toBeTruthy()
+    expect(screen.getByText(/leaves your list/)).toBeTruthy()
+    expect(screen.getByText(/unless Rook adds you again/)).toBeTruthy()
+    expect(screen.queryByText(/stays here to read/)).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     expect(messenger.leaveGroup).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: 'Leave Group' }))
@@ -845,16 +849,6 @@ describe("a group's small windows", () => {
     fireEvent.click(screen.getByRole('button', { name: 'Close Group' }))
     expect(await screen.findByText('Only the device that made your list can do that.')).toBeTruthy()
     expect(onClose).not.toHaveBeenCalled()
-  })
-
-  it('mutes for the time picked, as Mute Friend does', async () => {
-    const { messenger } = stub(group())
-    const onClose = vi.fn()
-    render(() => <MuteGroup messenger={messenger} id="g" onClose={onClose} now={() => NOON} />)
-    fireEvent.click(screen.getByRole('radio', { name: 'For 8 hours' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Mute' }))
-    expect(messenger.muteGroup).toHaveBeenCalledWith('g', NOON + 8 * 60 * MINUTE)
-    await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce())
   })
 
   it('renames it for everyone', async () => {

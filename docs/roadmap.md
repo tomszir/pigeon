@@ -52,7 +52,7 @@ The next releases, in build order. Each matches a GitHub milestone of the same n
   - opt-in per device, saying what the push service learns (when, never what)
   - on iPhone, web push works only for Home Screen apps
 
-**Done when** five friends use a group for a week without any two needing to be online at once, a member who was offline catches up, and a removed member gets nothing new; and Mika's phone, with Pigeon closed, shows that Toms wrote, and opening it shows the message.
+**Done when** five friends use a group for a week without any two needing to be online at once, a member who was offline catches up, and a removed member gets nothing new; and Mika's phone, with Pigeon closed, shows "You have a letter from Toms" (or "New letter in" the group), and opening it shows the message.
 
 ### 0.10.0 · Forward secrecy
 
