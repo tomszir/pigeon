@@ -15,8 +15,17 @@ async function chooseName(scope: Locator, name: string) {
   await scope.getByRole('button', { name: 'OK' }).click()
 }
 
-/** Someone opens Rook's invite link in a browser of their own, and Rook adds them. */
-async function befriend(context: BrowserContext, link: string, name: string, addFriend: Locator) {
+/**
+ * Someone opens Rook's invite link in a browser of their own, and Rook adds them. Rook's chat
+ * with them, which opens over Add a Friend, is closed again.
+ */
+async function befriend(
+  rook: Page,
+  context: BrowserContext,
+  link: string,
+  name: string,
+  addFriend: Locator,
+) {
   const page = await context.newPage()
   await page.goto(link.slice(link.indexOf('/#') + 1))
   const add = page.getByRole('dialog', { name: 'Add a Friend' })
@@ -26,6 +35,9 @@ async function befriend(context: BrowserContext, link: string, name: string, add
   await expect(page.getByRole('dialog', { name: 'Rook - Conversation' })).toContainText(
     'became friends',
   )
+  const chat = rook.getByRole('dialog', { name: `${name} - Conversation` })
+  await expect(chat).toContainText('became friends')
+  await chat.getByRole('button', { name: 'Close' }).click()
   return page
 }
 
@@ -60,10 +72,10 @@ test('three people make a group and remove one', async ({ browser }) => {
     (await addFriend.locator('[data-invite-link]').getAttribute('data-invite-link')) ?? ''
 
   const first = await linkOf()
-  const mika = await befriend(await browser.newContext(), first, 'Mika', addFriend)
+  const mika = await befriend(rook, await browser.newContext(), first, 'Mika', addFriend)
   // Used, the code changes by itself: the next friend gets the new one.
   await expect.poll(linkOf).not.toBe(first)
-  const sam = await befriend(await browser.newContext(), await linkOf(), 'Sam', addFriend)
+  const sam = await befriend(rook, await browser.newContext(), await linkOf(), 'Sam', addFriend)
   await expect(rookMessenger.getByRole('button', { name: /Sam/ })).toBeVisible()
   // Long enough for each to hear the other's sealing key and Lighthouses.
   await rook.waitForTimeout(6000)
@@ -72,8 +84,11 @@ test('three people make a group and remove one', async ({ browser }) => {
   await rookMessenger.getByRole('button', { name: 'New Group' }).click()
   const newGroup = rook.getByRole('dialog', { name: 'New Group' })
   await newGroup.getByRole('textbox', { name: 'Group name:' }).fill('Book Club')
-  await newGroup.getByRole('checkbox', { name: 'Mika' }).check()
-  await newGroup.getByRole('checkbox', { name: 'Sam' }).check()
+  // The era's check box draws over its input: its label is what takes the click.
+  for (const friend of ['Mika', 'Sam']) {
+    await newGroup.getByText(friend, { exact: true }).click()
+    await expect(newGroup.getByRole('checkbox', { name: friend })).toBeChecked()
+  }
   await newGroup.getByRole('button', { name: 'Create' }).click()
   const rookGroup = rook.getByRole('dialog', { name: 'Book Club - Group' })
   const rookMembers = rookGroup.getByRole('list', { name: 'Members' })
