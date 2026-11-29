@@ -1,6 +1,12 @@
 // Who a letter goes to: a friend's devices on their list, or your own other devices on yours,
 // with the sealing keys known for them and the Lighthouses to leave it at.
-import type { Json, LighthouseAddress, MailKind, PeerId } from '@pigeon/core'
+import {
+  isSpaceId,
+  type Json,
+  type LighthouseAddress,
+  type MailKind,
+  type PeerId,
+} from '@pigeon/core'
 import type { Devices } from './devices.ts'
 import type { Recipient, RecipientList } from './mailbox.ts'
 import { mailSecret } from './rekeys.ts'
@@ -23,7 +29,19 @@ export interface RecipientsDeps {
   readonly lighthouses: () => readonly LighthouseAddress[]
   /** The Lighthouses a friend who never said theirs gets mail at: the official ones. */
   readonly official: readonly LighthouseAddress[]
+  /**
+   * Whether a group's queued letter to `member` may still go to a device: on their list as the
+   * group holds it while they're in it. `secret`: the letter carries the group's secret.
+   */
+  readonly groupResend?: (
+    space: string,
+    member: PeerId,
+    secret: boolean,
+  ) => (device: PeerId) => boolean
 }
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
 
 export function createRecipients(deps: RecipientsDeps) {
   const { self, devices, mailBook } = deps
@@ -76,7 +94,8 @@ export function createRecipients(deps: RecipientsDeps) {
    * other devices on your list, or a friend's on theirs. Nothing for
    * any other (an invite's answer, a farewell to someone no longer a friend), nor for a notice
    * to devices just taken off your list kept from before such notices were marked: those go as
-   * they were sealed.
+   * they were sealed. A group's letter goes to the devices it was sealed to that are still on
+   * that member's list while they're in the group, never one added since.
    */
   async function listNow(letter: {
     readonly kind: MailKind
@@ -84,8 +103,8 @@ export function createRecipients(deps: RecipientsDeps) {
     readonly body: Json
   }): Promise<RecipientList | undefined> {
     const { to } = letter
-    // A group's mail goes to the member devices it was sealed to, by the group's own book.
-    if (to.tags !== undefined || letter.kind === 'space') return undefined
+    if (letter.kind === 'space') return groupList(letter)
+    if (to.tags !== undefined) return undefined
     if (to.identity === self) {
       if (letter.kind === 'self' && isRemovalNotice(letter.body)) return undefined
       const book = await mailBook(self)
@@ -100,6 +119,19 @@ export function createRecipients(deps: RecipientsDeps) {
       (key) => devices.classify(to.identity, key.device) === 'friend',
     )
     return { devices: deps.theirDevices(to.identity), keys }
+  }
+
+  /** A group's letter, its keys cut to the devices still owed it; none once they're out. */
+  function groupList(letter: { readonly to: Recipient; readonly body: Json }): RecipientList {
+    const { to, body } = letter
+    const space = isObject(body) && isSpaceId(body['space']) ? (body['space'] as string) : undefined
+    const secret = isObject(body) && body['secret'] !== undefined
+    const owed = space === undefined ? undefined : deps.groupResend?.(space, to.identity, secret)
+    const keys = to.keys.filter(
+      (key) =>
+        owed?.(key.device) === true && (to.identity !== self || devices.isOwnOther(key.device)),
+    )
+    return { devices: keys.map((key) => key.device), keys }
   }
 
   return { recipient, selfRecipient, listNow }

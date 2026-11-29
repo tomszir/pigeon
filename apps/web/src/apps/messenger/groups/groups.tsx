@@ -9,7 +9,7 @@ import { Check } from '../../../ui/check/check.tsx'
 import { Select } from '../../../ui/select/select.tsx'
 import { TextField } from '../../../ui/text-field/text-field.tsx'
 import { clockTime } from '../live-conversation/clock-text.ts'
-import type { GroupError, GroupView } from '../service/group-spaces.ts'
+import { authorOf, type GroupError, type GroupView } from '../service/group-spaces.ts'
 import type { Messenger } from '../service/messenger.ts'
 import styles from './groups.module.css'
 
@@ -116,7 +116,7 @@ export function NewGroup(props: {
 
 /** Who wrote a message, by the device that signed it. */
 const authorName = (view: GroupView, author: PeerId) =>
-  view.members.find((member) => member.devices.includes(author))?.name ?? 'Someone who left'
+  authorOf(view, author)?.name ?? 'Someone who left'
 
 function Review(props: { messenger: Messenger; view: GroupView }) {
   const [out, setOut] = createSignal<ReadonlySet<PeerId>>(new Set())
@@ -145,7 +145,11 @@ function Review(props: { messenger: Messenger; view: GroupView }) {
       <Button
         label="&Open the group"
         isDefault
-        onClick={() => void props.messenger.pinGroup(props.view.id, [...out()])}
+        disabled={props.view.reviewHead === undefined}
+        onClick={() => {
+          const head = props.view.reviewHead
+          if (head !== undefined) void props.messenger.pinGroup(props.view.id, [...out()], head)
+        }}
       />
     </Notice>
   )

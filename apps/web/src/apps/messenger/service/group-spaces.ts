@@ -161,8 +161,25 @@ export interface GroupMember {
   readonly owner: boolean
   readonly you: boolean
   readonly online: boolean
-  /** Every device ever on their list: whose chat entries are theirs. */
+  /**
+   * Every device ever on their list: whose chat entries are theirs. Never another member's own
+   * identity key.
+   */
   readonly devices: readonly PeerId[]
+  /** Of `devices`, those on their list now. */
+  readonly active: readonly PeerId[]
+}
+
+/**
+ * Who wrote a chat entry, by the device that signed it: the member whose identity key it is, else
+ * the first member, in the view's order, it's active for now, else the first it ever was.
+ */
+export function authorOf(view: GroupView, author: PeerId): GroupMember | undefined {
+  return (
+    view.members.find((member) => member.id === author) ??
+    view.members.find((member) => member.active.includes(author)) ??
+    view.members.find((member) => member.devices.includes(author))
+  )
 }
 
 /** A member the chain adds, as the owner checks them before a pin after a recovery. */
@@ -196,6 +213,8 @@ export interface GroupView {
   readonly addedBy?: string
   /** After an owner recovery onto a device that took the group from a card: who to check. */
   readonly review?: readonly GroupAdded[]
+  /** The head `review` was read from: the pin chains to it, never to one merged since. */
+  readonly reviewHead?: string
   readonly log: ChatLog
   readonly unread: number
   readonly mutedUntil?: number
@@ -234,8 +253,11 @@ export interface GroupDeps {
   readonly lighthouses: () => readonly LighthouseAddress[]
   /** The name of the device that writes your list, for the owner's other devices to point at. */
   readonly writerName: () => string
-  /** Seals and puts one letter; true once it's on its way. False leaves it for the next send. */
-  readonly mail: (letter: GroupLetter) => Promise<boolean>
+  /**
+   * Seals and puts one letter: the devices it's sealed to once it's on its way. False leaves it
+   * for the next send. None when no device of theirs has a key yet: it waits for one.
+   */
+  readonly mail: (letter: GroupLetter) => Promise<readonly PeerId[] | false>
   /** Runs each open group's space session; without it, groups go by mail alone. */
   readonly spaces?: Spaces | undefined
   /** Calls `tick` after `ms`, for a letter due later. */
@@ -287,6 +309,20 @@ const secretOf = (text: string): Uint8Array | undefined => {
 }
 
 const newestGen = (held: SpaceHeld) => Math.max(-1, ...held.secrets.keys())
+
+const keyBytes = (id: PeerId): Uint8Array => {
+  const bytes = base32Decode(id)
+  return bytes.ok ? bytes.value : new Uint8Array()
+}
+
+/** Orders two keys by their decoded bytes, as every device does. */
+function compareKeys(a: PeerId, b: PeerId): number {
+  const x = keyBytes(a)
+  const y = keyBytes(b)
+  for (let i = 0; i < Math.min(x.length, y.length); i++)
+    if (x[i] !== y[i]) return (x[i] ?? 0) - (y[i] ?? 0)
+  return x.length - y.length
+}
 
 function storedBook(book: SpaceBook): StoredSpaceBook {
   return {
@@ -431,10 +467,48 @@ export async function createGroupSpaces(deps: GroupDeps) {
   const isLive = (group: Group) => group.view.members.has(self)
   const ownActive = (device: PeerId) => deviceState(deps.ownLog()).active.has(device)
 
-  /** The member whose log holds `device`, active or once. */
+  /** Every identity the group names: the owner and each member an `add` names. */
+  function rootsOf(group: Group): Set<PeerId> {
+    const out = new Set<PeerId>([group.held.space.owner])
+    for (const entry of group.held.space.entries) if (entry.kind === 'add') out.add(entry.member)
+    return out
+  }
+
+  /**
+   * Who claims a device: the members whose logs hold it, active or once, in one order on every
+   * device whichever log came first: the owner, then by their first `add` in the chain, then by
+   * key bytes. An identity key the group names is that identity's alone, whoever else lists it.
+   */
+  function claimsOf(group: Group): (device: PeerId) => PeerId[] {
+    const { held, view } = group
+    const roots = rootsOf(group)
+    const firstAdd = new Map<PeerId, number>()
+    for (const [index, entry] of view.chain.entries())
+      if (entry.kind === 'add' && !firstAdd.has(entry.member)) firstAdd.set(entry.member, index)
+    const rank = (id: PeerId) =>
+      id === held.space.owner ? -1 : (firstAdd.get(id) ?? Number.POSITIVE_INFINITY)
+    return (device) => {
+      if (roots.has(device)) return held.logs.has(device) ? [device] : []
+      return [...held.logs]
+        .filter(([member, log]) => roots.has(member) && everDevices(log).has(device))
+        .map(([member]) => member)
+        .sort((a, b) => rank(a) - rank(b) || compareKeys(a, b))
+    }
+  }
+
+  /** Whether `device` is on `member`'s list now: your own as this device keeps it. */
+  function activeFor(group: Group, member: PeerId, device: PeerId): boolean {
+    if (member === self) return ownActive(device)
+    const log = group.held.logs.get(member)
+    return log !== undefined && deviceState(log).active.has(device)
+  }
+
+  /** The member `device` is on the list of now, by `claimsOf`'s order, you first; else the first it ever was. */
   function memberOf(group: Group, device: PeerId): PeerId | undefined {
-    for (const [member, log] of group.held.logs) if (everDevices(log).has(device)) return member
-    return undefined
+    const claims = claimsOf(group)(device)
+    const active = claims.filter((member) => activeFor(group, member, device))
+    if (active.includes(self)) return self
+    return active[0] ?? claims[0]
   }
 
   /** Devices taken off live members' lists, as `member/device`. */
@@ -491,6 +565,10 @@ export async function createGroupSpaces(deps: GroupDeps) {
     const { view } = group
     const key = groupKey(group.id)
     const online = new Set(deps.spaces?.members(key) ?? [])
+    // A member's devices never include another identity the group names.
+    const roots = rootsOf(group)
+    const theirs = (id: PeerId, devices: Iterable<PeerId>) =>
+      [...devices].filter((device) => device === id || !roots.has(device))
     const members = [...view.members.keys()]
       .sort((a, b) => Number(b === view.owner) - Number(a === view.owner))
       .map((id) => ({
@@ -499,9 +577,13 @@ export async function createGroupSpaces(deps: GroupDeps) {
         owner: id === view.owner,
         you: id === self,
         online: id === self || online.has(id),
-        devices: (() => {
+        ...(() => {
           const log = id === self ? deps.ownLog() : group.held.logs.get(id)
-          return log === undefined ? [] : [...everDevices(log)]
+          if (log === undefined) return { devices: [], active: [] }
+          return {
+            devices: theirs(id, everDevices(log)),
+            active: theirs(id, deviceState(log).active.keys()),
+          }
         })(),
       }))
     const owner = isOwner(group)
@@ -522,6 +604,10 @@ export async function createGroupSpaces(deps: GroupDeps) {
       gen: view.gen,
       ...(group.addedBy === undefined ? {} : { addedBy: memberName(group, group.addedBy) }),
       ...(group.review === true ? { review: addedOf(group) } : {}),
+      ...(() => {
+        const head = view.chain.at(-1)
+        return group.review === true && head !== undefined ? { reviewHead: head.sig } : {}
+      })(),
       log: group.log,
       unread: unreadAfter(group.log, group.read, mine),
       ...(group.mutedUntil === undefined ? {} : { mutedUntil: group.mutedUntil }),
@@ -536,29 +622,46 @@ export async function createGroupSpaces(deps: GroupDeps) {
     return group.held.secrets.get(newestGen(group.held))
   }
 
+  /**
+   * Whose device a room peer is: yours while on your list, else the first live member, by
+   * `claimsOf`'s order, whose list it's on now.
+   */
   function accepts(group: Group, device: PeerId) {
-    if (device !== signer.id && ownActive(device)) return { member: self, self: true }
-    for (const member of group.view.members.keys()) {
-      if (member === self) continue
-      const log = group.held.logs.get(member)
-      if (log !== undefined && deviceState(log).active.has(device)) return { member, self: false }
+    if (device === signer.id) return undefined
+    const claims = claimsOf(group)(device)
+    const roots = rootsOf(group)
+    if (ownActive(device) && (device === self || !roots.has(device)))
+      return { member: self, self: true }
+    for (const member of claims) {
+      if (member === self || !group.view.members.has(member)) continue
+      if (activeFor(group, member, device)) return { member, self: false }
     }
     return undefined
   }
 
-  /** Whose chat entries count: live members' devices, removed ones' before then, the departed to the cut. */
-  const counts = (group: Group) => (entry: LogEntry) => {
-    if (entry.author === signer.id) return true
-    for (const [member, log] of group.held.logs) {
-      if (!everDevices(log).has(entry.author)) continue
-      if (!group.view.members.has(member))
-        return chatCounts(group.view, member, entry.author, entry.seq)
-      const state = deviceState(log)
-      if (state.active.has(entry.author)) return true
-      const removed = state.removedAt.get(entry.author)
-      return removed !== undefined && entry.at <= removed
+  /** Whether `member`'s log counts `entry`: on their list now, removed after it, or to their cut. */
+  function countsFor(group: Group, member: PeerId, entry: LogEntry): boolean {
+    const log = group.held.logs.get(member)
+    if (log === undefined) return false
+    if (!group.view.members.has(member))
+      return chatCounts(group.view, member, entry.author, entry.seq)
+    const state = deviceState(log)
+    if (state.active.has(entry.author)) return true
+    const removed = state.removedAt.get(entry.author)
+    return removed !== undefined && entry.at <= removed
+  }
+
+  /**
+   * Whose chat entries count: live members' devices, removed ones' before then, the departed to
+   * the cut. One any claimant's log counts, counts: a member who lists another's device and takes
+   * it off again can't hide what it wrote.
+   */
+  const counts = (group: Group) => {
+    const claims = claimsOf(group)
+    return (entry: LogEntry) => {
+      if (entry.author === signer.id) return true
+      return claims(entry.author).some((member) => countsFor(group, member, entry))
     }
-    return false
   }
 
   /** What a proved device in the room lacks, by its summary: `mail:space`'s body, less the secret. */
@@ -701,11 +804,22 @@ export async function createGroupSpaces(deps: GroupDeps) {
     noteGens(group)
   }
 
+  /**
+   * Incarnations tombs end that the chain adds, as `member/inc`: a tomb for one never added ends
+   * nobody, so it asks for no new secret.
+   */
+  function endedOf(group: Group): string[] {
+    const added = new Set<string>()
+    for (const entry of group.view.chain)
+      if (entry.kind === 'add') added.add(`${entry.member}/${entry.inc}`)
+    return [...group.view.ended].filter((end) => added.has(end)).sort()
+  }
+
   /** On the writer: a new secret after a tomb or a device removal the newest wasn't made after. */
   async function maybeRekey(group: Group): Promise<boolean> {
     if (!isOwner(group) || !deps.isWriter() || group.view.status !== 'open') return false
     const keyed = group.keyed ?? { ended: [], gone: [] }
-    const ended = [...group.view.ended]
+    const ended = endedOf(group)
     const gone = goneOf(group)
     const news =
       ended.some((end) => !keyed.ended.includes(end)) ||
@@ -730,7 +844,7 @@ export async function createGroupSpaces(deps: GroupDeps) {
       space: written.value.space,
       secrets: new Map([...group.held.secrets, [gen, secret]]),
     })
-    group.keyed = { ended: [...group.view.ended].sort(), gone: goneOf(group) }
+    group.keyed = { ended: endedOf(group), gone: goneOf(group) }
     return true
   }
 
@@ -822,15 +936,25 @@ export async function createGroupSpaces(deps: GroupDeps) {
     return group
   }
 
-  /** `mail:space` letters (or a room's state) for one group. */
-  async function takeFor(id: string, letters: readonly SpaceMailIn[]) {
+  /**
+   * `mail:space` letters (or a room's state) for one group; those of `letters` left to take again
+   * (waiting on a newer device log, or on a welcome's other pages).
+   */
+  async function takeFor(
+    id: string,
+    letters: readonly SpaceMailIn[],
+  ): Promise<ReadonlySet<SpaceMailIn>> {
+    const ofThese = (left: readonly SpaceMailIn[]) => {
+      const set = new Set(left)
+      return new Set(letters.filter((letter) => set.has(letter)))
+    }
     const group = groups.get(id)
     if (group === undefined) {
       const pages = [...(waitingMail.get(id) ?? []), ...letters]
       const taken = await takeSpaceMail(crypto, undefined, me, pages, deps.now())
       if (taken.held === undefined) {
         waitingMail.set(id, [...taken.left].slice(-MAX_WELCOME_PAGES))
-        return
+        return ofThese(taken.left)
       }
       waitingMail.delete(id)
       const made = await newGroup(
@@ -845,7 +969,7 @@ export async function createGroupSpaces(deps: GroupDeps) {
         if (member !== undefined) made.heard.add(member)
       }
       await settled(made, { news: true })
-      return
+      return ofThese(taken.left)
     }
     const taken = await takeSpaceMail(
       crypto,
@@ -856,6 +980,7 @@ export async function createGroupSpaces(deps: GroupDeps) {
     )
     group.left = [...taken.left].slice(-MAX_LEFT)
     await absorb(group, taken.held ?? group.held, taken.heard)
+    return ofThese(taken.left)
   }
 
   // --- Mail -------------------------------------------------------------------------------
@@ -939,7 +1064,7 @@ export async function createGroupSpaces(deps: GroupDeps) {
         const key = book?.keys.get(device)
         return key === undefined ? [] : [key]
       })
-      const taken = await deps.mail({
+      const sealed = await deps.mail({
         space: group.id,
         member: letter.member,
         devices: letter.devices,
@@ -948,12 +1073,16 @@ export async function createGroupSpaces(deps: GroupDeps) {
         lighthouses: book?.lighthouses?.list ?? [],
         body: letter.body,
       })
-      if (!taken) {
+      if (sealed === false) {
         failed = true
         continue
       }
+      // A device with no key yet got nothing: it waits for its key, and isn't tried every wait.
+      if (sealed.length < letter.devices.length) blocked = true
+      if (sealed.length === 0) continue
       sent = true
-      for (const [device, peer] of letter.peers) group.peers.set(device, peer)
+      for (const [device, peer] of letter.peers)
+        if (sealed.includes(device)) group.peers.set(device, peer)
       group.welcome.delete(letter.member)
       if (letter.more) more = true
     }
@@ -1000,7 +1129,7 @@ export async function createGroupSpaces(deps: GroupDeps) {
     const held = await mergeSpaceLog(crypto, { ...group.held, space: written.value.space }, log)
     await write(group, held)
     // Devices already off their list never held this secret.
-    const keyed = group.keyed ?? { ended: [...group.view.ended].sort(), gone: [] }
+    const keyed = group.keyed ?? { ended: endedOf(group), gone: [] }
     group.keyed = {
       ended: keyed.ended,
       gone: [...new Set([...keyed.gone, ...goneOf(group)])].sort(),
@@ -1171,19 +1300,31 @@ export async function createGroupSpaces(deps: GroupDeps) {
      * After an owner recovery onto a device that took the group from a card or a welcome: tombs
      * for `remove`, the members the person didn't recognise, then the pin, in one letter.
      */
-    pin: (id: string, remove: readonly PeerId[]) =>
+    pin: (id: string, remove: readonly PeerId[], head: string) =>
       serial(async (): Promise<Result<void, GroupError>> => {
         const group = known(id)
         if (group === undefined) return err('unknown')
         if (!isOwner(group)) return err('not-owner')
         if (!deps.isWriter()) return err('not-writer')
         if (group.view.status !== 'waiting') return err('not-allowed')
+        // The pin chains to the head the person checked: an add merged since never counts.
+        const written = await appendSpaceEntry(
+          crypto,
+          group.held.space,
+          group.held.logs,
+          signer,
+          { kind: 'pin', after: head },
+          deps.now(),
+        )
+        if (!written.ok) return err(written.error)
         const out: SpaceTomb[] = []
         for (const member of remove)
           if (member !== self && group.view.members.has(member))
             out.push(...(await tombs(group, member, self)))
+        await write(group, { ...group.held, space: written.value.space })
         if (out.length > 0) await bury(group, out)
         delete group.review
+        delete group.pinAfter
         await settled(group, { now: true })
         return ok(undefined)
       }),
@@ -1240,17 +1381,37 @@ export async function createGroupSpaces(deps: GroupDeps) {
       }
       return out
     },
-    /** `mail:space` letters fetched, under pair or space tags: device logs first, as one look. */
+    /**
+     * `mail:space` letters fetched, under pair or space tags: device logs first, as one look.
+     * Those left to take again, waiting on a newer device log or a welcome's other pages, so the
+     * mailbox neither receipts nor drops them.
+     */
     take: (letters: readonly SpaceMailIn[]) =>
-      serial(async () => {
+      serial(async (): Promise<ReadonlySet<SpaceMailIn>> => {
         const byId = new Map<string, SpaceMailIn[]>()
         for (const letter of letters) {
           const id = spaceOfBody(letter.body)
           if (id === undefined) continue
           byId.set(id, [...(byId.get(id) ?? []), letter])
         }
-        for (const [id, list] of byId) await takeFor(id, list)
+        const left = new Set<SpaceMailIn>()
+        for (const [id, list] of byId) for (const one of await takeFor(id, list)) left.add(one)
+        return left
       }),
+    /**
+     * Whether a queued letter to `member` may still be sealed to `device` on a resend: one on
+     * their list as the group holds it while they're in it. Your own other devices are checked
+     * against your list by the caller; a secret goes to none of them once you're out.
+     */
+    resendTo(id: string, member: PeerId, secret: boolean): (device: PeerId) => boolean {
+      const group = known(id)
+      if (group === undefined) return () => false
+      if (member === self) return secret && !isLive(group) ? () => false : () => true
+      if (!group.view.members.has(member)) return () => false
+      const log = group.held.logs.get(member)
+      const active = log === undefined ? new Set<PeerId>() : deviceState(log).active
+      return (device) => active.has(device)
+    },
     /** Sends what's due: letters whose wait is over, within the day's cap. */
     tick: () =>
       serial(async () => {

@@ -247,8 +247,8 @@ const group = (over: Partial<GroupView>): GroupView => ({
   ownerName: 'Rook',
   status: 'open',
   members: [
-    { id: 'o', name: 'Rook', owner: true, you: false, online: true, devices: ['o'] },
-    { id: 'm', name: 'Mika', owner: false, you: true, online: true, devices: ['m'] },
+    { id: 'o', name: 'Rook', owner: true, you: false, online: true, devices: ['o'], active: ['o'] },
+    { id: 'm', name: 'Mika', owner: false, you: true, online: true, devices: ['m'], active: ['m'] },
   ],
   live: true,
   isOwner: false,

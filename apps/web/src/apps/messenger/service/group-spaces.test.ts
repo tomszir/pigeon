@@ -5,10 +5,11 @@
 // its check is set aside as it was.
 
 import { decodeInvite } from '@pigeon/core'
-import { createMemoryNetwork, flush } from '@pigeon/core/testing'
+import { createMemoryNetwork, fakeSigner, flush } from '@pigeon/core/testing'
 import { describe, expect, it } from 'vitest'
 import { createMemoryStore } from '../../../platform/storage/memory-storage.ts'
 import {
+  away,
   fakeClock,
   linkDevice,
   messenger,
@@ -176,6 +177,46 @@ describe('groups in the Messenger', () => {
       canWrite: false,
       writerDevice: expect.any(String),
     })
+  })
+
+  it("opens again for a member once the owner's recovered device pins it, by mail", async () => {
+    const network = createMemoryNetwork()
+    const clock = fakeClock(NOON)
+    const lighthouse = testLighthouse(clock)
+    const laptop = await messenger(network, 'rook', { clock, lighthouse })
+    const ann = await messenger(network, 'ann', { clock, lighthouse })
+    await laptop.messenger.setProfile({ handle: 'Rook', status: 'online', message: '' })
+    await ann.messenger.setProfile({ handle: 'Ann', status: 'online', message: '' })
+    await befriend(laptop, ann)
+    const { device: phone } = await linkDevice(network, laptop, 'rook-phone', clock, lighthouse)
+    await phone.messenger.setProfile({ handle: 'Rook', status: 'online', message: '' })
+    const key = fakeSigner('rook-recovery-1')
+    expect(await laptop.messenger.commitRecoveryKey(key.id)).toBe(true)
+    const made = await laptop.messenger.createGroup('Walks', [ann.messenger.self])
+    if (!made.ok) throw new Error(made.error)
+    const id = made.value
+    for (let round = 0; round < 3; round += 1) await lookAll(clock, laptop, phone, ann)
+    expect(phone.messenger.group(id)?.status).toBe('open')
+    expect(ann.messenger.group(id)?.status).toBe('open')
+
+    // The laptop is lost: the phone, holding the group, signs the recover and pins at once. Ann
+    // takes the pin by mail only, its head named as the new epoch's own.
+    await away(laptop)
+    await away(ann)
+    // Ann on a network of her own: she meets nobody in a room, and hears only by mail.
+    const annBack = await messenger(createMemoryNetwork(), 'ann', {
+      clock,
+      lighthouse,
+      store: ann.store,
+    })
+    expect(await phone.messenger.recoverHere(key, false, fakeSigner('rook-recovery-2').id)).toBe(
+      true,
+    )
+    await flush(400)
+    expect(phone.messenger.group(id)?.status).toBe('open')
+    for (let round = 0; round < 3; round += 1) await lookAll(clock, phone, annBack)
+    expect(annBack.messenger.group(id)?.status).toBe('open')
+    expect(annBack.messenger.group(id)?.gen).toBe(phone.messenger.group(id)?.gen)
   })
 
   it('keeps groups across a restart, and sets aside a record that fails its check', async () => {

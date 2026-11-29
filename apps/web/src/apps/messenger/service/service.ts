@@ -15,6 +15,7 @@ import {
   cleanHandle,
   compareMarks,
   type DeviceLog,
+  deviceLogHead,
   deviceState,
   emptyLog,
   encodeDeviceLink,
@@ -78,6 +79,7 @@ import {
   type SharedView,
   type Signer,
   SPACE_MAIL_KIND,
+  type SpaceMailIn,
   SYNC_MAIL_KIND,
   sealingKeyToKeep,
   selfRoomsAt,
@@ -262,6 +264,8 @@ export async function createMessenger(deps: MessengerDeps) {
   // be acted on, while the rest of this is still being set up.
   /** The removals already acted on here; read from storage further down. */
   let removalsSeen: Set<PeerId> | undefined
+  /** `mail:space` letters a look left for later: not taken, so not receipted or dropped. */
+  const spaceLeft = new WeakSet<Letter>()
   /** Acting on removals, one run at a time. */
   let acting: Promise<unknown> = Promise.resolve()
   /** Group spaces, once loaded below; told of every friend's device log that changes. */
@@ -452,7 +456,8 @@ export async function createMessenger(deps: MessengerDeps) {
           now: clock.now,
           random: deps.random,
           client: (address) => lighthouseClient(address) as LighthouseClient,
-          head: () => ({ epoch: devices.epoch(), seq: devices.own().entries.length }),
+          // The current epoch's length, as a group member compares it (`takeSpaceMail`).
+          head: () => deviceLogHead(devices.own()),
           stopped: () => closed,
           lighthousesOf: async (id) =>
             friend(id) === undefined
@@ -518,6 +523,11 @@ export async function createMessenger(deps: MessengerDeps) {
     theirDevices: (id) => theirDevices(id),
     isFriend: (id) => friend(id) !== undefined,
     official: deps.lighthouses ?? [],
+    groupResend: (space, member, secret) => {
+      // Not loaded yet: the resend waits rather than goes to the devices from before.
+      if (groupsReady === undefined) throw new Error('groups not loaded')
+      return groupsReady.resendTo(space, member, secret)
+    },
   })
 
   /**
@@ -532,8 +542,9 @@ export async function createMessenger(deps: MessengerDeps) {
   ): Promise<boolean> {
     if (closed) return false
     if (letter.kind === 'rekey') return takeRekey(letter)
-    // Taken in `lookAt`, with every other `mail:space` letter of the look.
-    if (letter.kind === SPACE_MAIL_KIND) return true
+    // Taken in `lookAt`, with every other `mail:space` letter of the look; one left there waits
+    // (on a newer device log, or a welcome's other pages), neither receipted nor dropped.
+    if (letter.kind === SPACE_MAIL_KIND) return !spaceLeft.has(letter)
     if (letter.kind === 'letter') {
       if (letters === undefined) return true
       // Your own devices pass chats in `mail:sync` pages, never as letters.
@@ -618,14 +629,14 @@ export async function createMessenger(deps: MessengerDeps) {
    */
   async function lookAt(letters: readonly { source: Source; letter: Letter }[]) {
     // A group's letters as one batch, so every device log in them is merged before the rest.
-    const space = letters
-      .filter(({ letter }) => letter.kind === SPACE_MAIL_KIND)
-      .map(({ letter }) => ({
-        sender: letter.sender,
-        from: letter.from,
-        head: letter.head,
-        body: letter.body,
-      }))
+    const ins = new Map<SpaceMailIn, Letter>()
+    for (const { letter } of letters)
+      if (letter.kind === SPACE_MAIL_KIND)
+        ins.set(
+          { sender: letter.sender, from: letter.from, head: letter.head, body: letter.body },
+          letter,
+        )
+    const space = [...ins.keys()]
     for (const { source, letter } of letters) {
       if (closed) return
       // And the logs that ride with proposals for a new secret, so a removal in one counts for
@@ -637,7 +648,11 @@ export async function createMessenger(deps: MessengerDeps) {
       const carried = log ?? sharedLog.carried(letter)
       if (carried !== undefined) await takeOwnLog(carried)
     }
-    if (space.length > 0 && !closed) await groups.take(space)
+    if (space.length > 0 && !closed)
+      for (const left of await groups.take(space)) {
+        const letter = ins.get(left)
+        if (letter !== undefined) spaceLeft.add(letter)
+      }
   }
 
   /** Keeps a Lighthouse list and says it to everyone; `changedAt` when it was changed. */
@@ -862,13 +877,17 @@ export async function createMessenger(deps: MessengerDeps) {
    * their mail book) holds a key for, and put where their statement says, else where a friend's
    * hello said, else at the official Lighthouses.
    */
-  async function mailGroupLetter(letter: GroupLetter): Promise<boolean> {
+  async function mailGroupLetter(letter: GroupLetter): Promise<readonly PeerId[] | false> {
     if (mailbox === undefined) return false
     const { member } = letter
+    const queued = async (to: Recipient) =>
+      (await mailbox.queue(SPACE_MAIL_KIND, to, letter.body))
+        ? to.keys.map((key) => key.device)
+        : false
     // To your own other devices: through your self mailbox, which all of them read.
     if (letter.under.kind === 'self') {
       const to = await selfRecipient(letter.devices)
-      return to === undefined ? false : mailbox.queue(SPACE_MAIL_KIND, to, letter.body)
+      return to === undefined ? [] : queued(to)
     }
     const book =
       member === self || friend(member) !== undefined ? await mailBook(member) : undefined
@@ -877,14 +896,12 @@ export async function createMessenger(deps: MessengerDeps) {
       return key?.hpke === undefined ? [] : [key]
     })
     const secret = letter.under.kind === 'pair' ? friendMailSecret(member) : letter.under.secret
-    if (keys.length === 0 || secret === undefined) return false
+    // No key for any of them yet: it waits for one, rather than tried again every wait.
+    if (keys.length === 0) return []
+    if (secret === undefined) return false
     const where = groupLighthouses(member, letter.lighthouses, book)
     if (where.length === 0) return false
-    return mailbox.queue(
-      SPACE_MAIL_KIND,
-      { identity: member, secret, keys, lighthouses: where },
-      letter.body,
-    )
+    return queued({ identity: member, secret, keys, lighthouses: where })
   }
 
   /** Where a member's group mail goes: their statement, a friend's hello, else the official ones. */
@@ -3090,7 +3107,8 @@ export async function createMessenger(deps: MessengerDeps) {
     removeGroupMember: (id: string, memberId: PeerId) => groups.remove(id, memberId),
     leaveGroup: (id: string) => groups.leave(id),
     muteGroup: (id: string, until: number | undefined) => groups.mute(id, until),
-    pinGroup: (id: string, removeMemberIds: readonly PeerId[]) => groups.pin(id, removeMemberIds),
+    pinGroup: (id: string, removeMemberIds: readonly PeerId[], head: string) =>
+      groups.pin(id, removeMemberIds, head),
     async sendGroup(id: string, text: string) {
       const trimmed = text.trim()
       if (trimmed === '' || devices.status() !== 'active' || !groups.canChat(id)) return

@@ -232,9 +232,14 @@ export interface MessengerGroups {
   muteGroup: (id: string, until: number | undefined) => Promise<void>
   /**
    * After an owner recovery onto a device that took the group from a card or a welcome: takes out
-   * the members you don't recognise, then pins the group, in one letter.
+   * the members you don't recognise, then pins the group at `head`, the `reviewHead` you checked,
+   * in one letter.
    */
-  pinGroup: (id: string, removeMemberIds: readonly PeerId[]) => Promise<Result<void, GroupError>>
+  pinGroup: (
+    id: string,
+    removeMemberIds: readonly PeerId[],
+    head: string,
+  ) => Promise<Result<void, GroupError>>
   /** Writes in the group's chat, to the members in its rooms now (group letters are #311). */
   sendGroup(id: string, text: string): Promise<void>
   markGroupRead: (id: string) => void

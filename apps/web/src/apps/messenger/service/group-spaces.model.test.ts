@@ -218,7 +218,7 @@ async function play(seed: number, steps: number) {
       sealing: () => key,
       lighthouses: () => [LIGHTHOUSE],
       writerName: () => 'First device',
-      mail: async (letter) => put(sim, letter),
+      mail: async (letter) => ((await put(sim, letter)) ? letter.devices : false),
       spaces,
       stopped: () => false,
     })
@@ -569,10 +569,15 @@ async function play(seed: number, steps: number) {
     // A new writer that holds the group only from a card or a welcome asks the person first:
     // the model says yes, now and then taking out one member it doesn't recognise.
     const now = writerSim(owner)
-    const review = now?.online === true ? now.engine.group(space)?.review : undefined
-    if (now !== undefined && review !== undefined) {
+    const shown = now?.online === true ? now.engine.group(space) : undefined
+    const review = shown?.review
+    if (now !== undefined && review !== undefined && shown?.reviewHead !== undefined) {
       const out = rand.chance(0.3) ? rand.pick(review) : undefined
-      const pinned = await now.engine.pin(space, out === undefined ? [] : [out.id])
+      const pinned = await now.engine.pin(
+        space,
+        out === undefined ? [] : [out.id],
+        shown.reviewHead,
+      )
       note(`${step} ${now.name} pins, out: ${out?.name ?? '-'}: ${pinned.ok ? 'ok' : pinned.error}`)
     }
     await turn()
@@ -589,8 +594,8 @@ async function play(seed: number, steps: number) {
     }
   for (let round = 0; round < 60 && failures.length === 0; round += 1) {
     const now = writerSim(owner)
-    const review = now?.engine.group(space)?.review
-    if (now !== undefined && review !== undefined) await now.engine.pin(space, [])
+    const head = now?.engine.group(space)?.reviewHead
+    if (now !== undefined && head !== undefined) await now.engine.pin(space, [], head)
     await turn()
     await clock.tick(round % 10 === 9 ? DAY : 6000)
     await check(space)

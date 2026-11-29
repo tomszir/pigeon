@@ -279,6 +279,11 @@ One pass, scoped to [0064](0064-threat-model-for-friends-and-small-groups.md), b
 - **`holds` asks too.** A device that hears another of yours hold an id it lacks says its own `holds` once, so a group (which the shared log doesn't name) reaches a device with nothing else to say ([0062](0062-your-devices-in-step-through-a-shared-log.md)).
 - **Room state on change only.** A device announces its `space-summary` when what it holds changed, never after taking `space-state` that changed nothing, so two copies of one device log spelled apart can't keep a pair answering each other.
 - **Group chat goes in the rooms only** until group letters (#311).
+- **Letter `head`** is the sender's current epoch and that epoch's entry count (`deviceLogHead`), the head a member compares with the log it holds. After a recovery, epoch 0's count would hold every letter from the new writer, its `pin` among them.
+- **A device two members' logs list.** An identity key the group names is that identity's alone. Otherwise the room peer, the `onMessage` author and the shown name go to the first claimant it's active for, in one order on every device: the owner, then by first `add` in the chain, then by key bytes. A chat entry counts if any claimant's log counts it, so a member who lists another's device and removes it dated 0 hides nothing.
+- **Rekey on tombs** only for an incarnation the chain adds. A leave tomb for a made-up `inc` ends nobody, so it can't spend the chain's entries.
+- **Resent `mail:space`** goes only to the devices it was sealed to that are still active on a live member's list (your own other devices on yours). Nothing goes once the member is out, nor a secret to your own devices once you're out.
+- **The pin after a review** chains to the head the person checked. An `add` merged after it never counts.
 - **Left as ADR-0067 has it.** A device that took a newer secret past a `gen` it missed holds no older one, so mail from a member who isn't its friend, sealed under its member's older sealing `gen`, waits for its siblings or the room until its summary is heard.
 
 ### Model
