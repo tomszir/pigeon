@@ -1,0 +1,17 @@
+defect: a push registration isn't renewed when friends, secrets or invite links change, so a new friend doesn't ring a closed device for up to 7 days
+test: apps/web src/apps/messenger/service/push-state.test.ts
+expect: renews when the sources whose tags it registered change
+
+diff --git i/apps/web/src/apps/messenger/service/push-state.ts w/apps/web/src/apps/messenger/service/push-state.ts
+index 2c8a889..ca44d63 100644
+--- i/apps/web/src/apps/messenger/service/push-state.ts
++++ w/apps/web/src/apps/messenger/service/push-state.ts
+@@ -151,7 +151,7 @@ export function stepPush(
+       return at.length === state.at.length ? same(state) : same({ ...state, at })
+     }
+     case 'sources':
+-      return phase === 'registered' && state.sources !== event.key
++      return phase === 'registered' && false
+         ? same({ ...state, phase: 'renewing', fresh: false })
+         : same(state)
+     case 'list': {

@@ -331,7 +331,8 @@
                       "!**/platform/clock/clock.ts",
                       "!**/platform/files/files.ts",
                       "!**/platform/storage/storage.ts",
-                      "!**/platform/wake/wake.ts"
+                      "!**/platform/wake/wake.ts",
+                      "!**/platform/push/push.ts"
                     ],
                     "message": "shell/ takes platform interfaces from app/, never an implementation. An interface file (clock.ts, files.ts, ...) is allowed by name in biome.json."
                   },
@@ -371,6 +372,7 @@
                       "!**/platform/files/files.ts",
                       "!**/platform/storage/storage.ts",
                       "!**/platform/wake/wake.ts",
+                      "!**/platform/push/push.ts",
                       "!**/platform/storage/memory-storage.ts"
                     ],
                     "message": "shell/ takes platform interfaces from app/, never an implementation. An interface file (clock.ts, files.ts, ...) is allowed by name in biome.json. Tests may also import memory-storage.ts."
@@ -405,7 +407,8 @@
                       "!**/platform/clock/clock.ts",
                       "!**/platform/files/files.ts",
                       "!**/platform/storage/storage.ts",
-                      "!**/platform/wake/wake.ts"
+                      "!**/platform/wake/wake.ts",
+                      "!**/platform/push/push.ts"
                     ],
                     "message": "apps/ take platform interfaces from app/, never an implementation. An interface file (clock.ts, files.ts, ...) is allowed by name in biome.json."
                   },
@@ -453,6 +456,7 @@
                       "!**/platform/files/files.ts",
                       "!**/platform/storage/storage.ts",
                       "!**/platform/wake/wake.ts",
+                      "!**/platform/push/push.ts",
                       "!**/platform/storage/memory-storage.ts"
                     ],
                     "message": "apps/ take platform interfaces from app/, never an implementation. An interface file (clock.ts, files.ts, ...) is allowed by name in biome.json. Tests may also import memory-storage.ts."

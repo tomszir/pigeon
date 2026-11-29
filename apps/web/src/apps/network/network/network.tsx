@@ -35,6 +35,18 @@ export interface NetworkMessenger {
   relays(): { readonly reachable: number; readonly total: number } | undefined
 }
 
+/** What Network needs of push while Pigeon is closed (the Messenger's `push`). */
+export interface NetworkPush {
+  state(): {
+    readonly phase: 'off' | 'asking' | 'renewing' | 'registered' | 'junked'
+    readonly at: readonly { readonly until: number }[]
+    readonly names: boolean
+  }
+  support(): 'yes' | 'install' | 'no'
+  turnOff(): Promise<void>
+  setNames(on: boolean): Promise<void>
+}
+
 export interface NetworkProps {
   /** Undefined while the Messenger starts, or when it can't. */
   messenger: NetworkMessenger | undefined
@@ -48,6 +60,12 @@ export interface NetworkProps {
   /** Hear about mail at once; undefined until the Messenger has started. */
   hearAtOnce?: boolean | undefined
   onHearAtOnce?: (on: boolean) => void
+  /** Push while Pigeon is closed; undefined while the Messenger starts, or where it isn't offered. */
+  push?: NetworkPush | undefined
+  /** Opens the dialog that says what turning push on tells, and then asks the browser. */
+  onPushOn?: () => void
+  /** Opens Add to Home Screen.txt. */
+  onHomeScreen?: () => void
   onClose: () => void
 }
 
@@ -174,7 +192,82 @@ function RelaySetting(props: NetworkProps & { short?: boolean }) {
           />
         )}
       </Show>
+      <Show when={props.push}>{(push) => <PushSetting {...props} push={push()} />}</Show>
     </GroupBox>
+  )
+}
+
+const dateOf = (at: number) =>
+  new Date(at).toLocaleDateString(undefined, { day: 'numeric', month: 'long' })
+
+/** What the push switch says under it, as the registration stands. */
+function pushStatus(push: NetworkPush): string {
+  const state = push.state()
+  switch (state.phase) {
+    case 'off':
+      return 'Off. Pigeon finds your mail when you open it.'
+    case 'asking':
+      return 'Waiting for your browser to allow notifications...'
+    case 'renewing':
+      return state.at.length > 0
+        ? 'On. Renewing at your Lighthouses at the next mail check.'
+        : 'Turning on: your Lighthouses are told at the next mail check.'
+    case 'registered': {
+      const until = Math.min(...state.at.map((entry) => entry.until))
+      const count =
+        state.at.length === 1 ? 'one of your Lighthouses' : `${state.at.length} of your Lighthouses`
+      return `On, at ${count}. Renewed while you use Pigeon; if it stays closed, notifications stop after ${dateOf(until)}.`
+    }
+    case 'junked':
+      return 'Turned off after notifications that didn’t open. It turns on again now that Pigeon is open.'
+  }
+}
+
+/** Notify while closed (ADR-0068): off by default, per device. */
+function PushSetting(props: NetworkProps & { push: NetworkPush; short?: boolean }) {
+  const support = () => props.push.support()
+  const on = () => props.push.state().phase !== 'off'
+  const blocked = () => support() !== 'yes' || props.relayOnly === true
+  const description = () => {
+    if (support() === 'install')
+      return 'On iPhone and iPad, only Pigeon on the Home Screen can do this. Add it there and turn this on in the Pigeon you open from its icon.'
+    if (support() === 'no') return 'This browser can’t show notifications while Pigeon is closed.'
+    if (props.relayOnly === true && !on())
+      return 'Off while you go through the relay: your Lighthouses would keep this device’s push address.'
+    return pushStatus(props.push)
+  }
+  return (
+    <>
+      <Check
+        label="&Notify me while Pigeon is closed"
+        checked={on()}
+        disabled={blocked() && !on()}
+        onChange={(next) => {
+          if (next) props.onPushOn?.()
+          else void props.push.turnOff()
+        }}
+        description={description()}
+      />
+      <Show when={support() === 'install' && props.onHomeScreen}>
+        {(open) => (
+          <button type="button" class={styles.link} onClick={open()}>
+            How to add Pigeon to your Home Screen
+          </button>
+        )}
+      </Show>
+      <Show when={on()}>
+        <Check
+          label="Show &names in notifications"
+          checked={props.push.state().names}
+          onChange={(next) => void props.push.setNames(next)}
+          description={
+            props.short === true
+              ? 'Off: notifications say only that mail came.'
+              : 'Who wrote, on your lock screen. Off, a notification says only that mail came.'
+          }
+        />
+      </Show>
+    </>
   )
 }
 

@@ -194,6 +194,18 @@ The Lighthouse-side checks, with a throwaway page and sender that weren't merged
 - The allowlist didn't name Chrome's host. `*.google.com` is added above.
 - Apple (iPhone Home Screen app) and Microsoft (Edge) need the maintainer's devices, and run with #312's on-device checks. A refusal there still sends this record back for amendment.
 
+### As built (#312)
+
+Three readings of the Registration rules above, approved by the maintainer:
+
+| Rule                                        | As built                                                                                                                                                                                                                   |
+| ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tags`: "its own and its invites' go first" | A registration omits the device's own `self` tags, which never ring (no `self` put carries a bell). The 512 prints go to invites first, then friends and spaces                                                            |
+| Push only with relay-only off               | Turning relay-only on turns push off at once: the browser unsubscribes and the device drops its registrations, rather than letting them run out. A Lighthouse still holding one gets 410 on its next push and drops it too |
+| Renewed under half the 14 days              | Renewed when under 7 days remain, and also when the sources that ring change (a friend, space or invite link added or removed, a secret replaced)                                                                          |
+
+- **Real-device checks are deferred to #314 (the 0.9.0 release gate).** The iPhone Home Screen app, Android Chrome and a quit desktop browser run there, so 1:1 and group push are checked together. `scripts/push-device-check.mjs` serves the build and runs a Lighthouse for that session. A failure still sends this record back for amendment.
+
 ### Keys and libraries
 
 - **No new dependency.**

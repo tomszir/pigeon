@@ -1,0 +1,17 @@
+defect: a push registration is due from its soonest entry, so one Lighthouse down makes every look renew
+test: apps/web src/apps/messenger/service/push-state.test.ts
+expect: the latest registration
+
+diff --git i/apps/web/src/apps/messenger/service/push-state.ts w/apps/web/src/apps/messenger/service/push-state.ts
+index 2c8a889..54bca12 100644
+--- i/apps/web/src/apps/messenger/service/push-state.ts
++++ w/apps/web/src/apps/messenger/service/push-state.ts
+@@ -145,7 +145,7 @@ export function stepPush(
+       // Closed past every registration's end: afresh, as for 14 days closed.
+       if (answered && !at.some((entry) => entry.until > 0))
+         return { state: fresh(state), actions: [{ type: 'subscribe' }] }
+-      const latest = Math.max(0, ...at.map((entry) => entry.until))
++      const latest = Math.min(...at.map((entry) => entry.until))
+       if (phase === 'registered' && latest - event.now < RENEW_WHEN_LEFT_MS)
+         return same({ ...state, at, phase: 'renewing', fresh: false })
+       return at.length === state.at.length ? same(state) : same({ ...state, at })

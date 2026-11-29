@@ -968,7 +968,7 @@ Chats and guestbooks are signed append-only logs.
 
 ### Push at a Lighthouse
 
-A device that turned push on registers a Web Push subscription at up to two of its own Lighthouses, and a put's `bell` is relayed to it ([ADR-0068](decisions/0068-notifications-while-pigeon-is-closed.md)). Registering and the service worker come with #312.
+A device that turned push on registers a Web Push subscription at up to two of its own Lighthouses, and a put's `bell` is relayed to it ([ADR-0068](decisions/0068-notifications-while-pigeon-is-closed.md)). A device registers as Push on a device says.
 
 - `push-add { endpoint, keys, vapid, tags, seconds, drop }`:
 
@@ -1023,6 +1023,38 @@ A `mail:bell` letter that a put carries for the recipient's service worker to sa
 |     | otherwise                                                                                           | the space's name from the table       | no   |
 
 - Plain is "Pigeon: new mail". A notification's tag is `space`, or for an invite the `sender`.
+
+### Push on a device
+
+Notify Me While Pigeon Is Closed, in Network, off by default and per device ([ADR-0068](decisions/0068-notifications-while-pigeon-is-closed.md)). Built in `apps/web` (`push-state.ts`, `push.ts`, `sw/`).
+
+- **Turning it on:** a dialog says what the push service and the Lighthouses learn, then the browser asks. On an iPhone or iPad it's offered only in the Home Screen app. Not while relay-only is on, or on a device taken off your list: either turns it off.
+- **The key:** a new ECDSA P-256 push key with each subscription, its private half non-extractable, kept beside the sealing key. The subscription's `applicationServerKey` is its public half.
+- **Tokens:** 14 ES256 JWTs over `{ aud, exp, sub }`, signed at each registration: `aud` the endpoint's origin, the first `exp` a day ahead, each a day after the last. `sub` is the site's origin, or `https://pigeon.tomszir.com` on a page that isn't https.
+- **Tags:** the prints for each UTC day from yesterday to 14 days ahead, for every source a look fetches that takes letters or invites, from anyone but yourself: invites' first, then friends' in the look's order, at most 512.
+- **Where:** after a look that read a Lighthouse to the end, at up to two of your own that take it, those it's at first, then in list order. Never at more than two at once: a registration still standing counts, and so does one asked this round whose answer timed out.
+  - Each gets its own random drop value, kept from before it's asked, so a lost reply doesn't leave it `taken` and taking it off the list still starts afresh.
+  - One unreachable or refusing is passed over for the next. One that calls `push-add` malformed isn't asked for an hour.
+  - A Lighthouse is asked at most once an hour for the same endpoint and sources.
+- **Renewed** at the next such look, with the same endpoint and drop values:
+  - once under 7 days remain of the latest registration still standing
+  - when the sources that ring change: a friend added or gone, a secret replaced, an invite link made or closed (a digest of their senders, tag schemes and secrets is kept with the registration)
+- A registration that ran out is forgotten.
+- **Afresh**, with a new key and subscription, after `push-drop` at the Lighthouses still listed:
+  - a Lighthouse it's at leaves your list
+  - the browser lost or changed the subscription
+  - the worker turned it off for junk (at the next start or look, with no prompt)
+  - every registration ran out, as after 14 days closed
+  - A new subscription that fails is tried again once an hour. Only the first, when push is turned on, turns it off.
+- **Off:** unsubscribe, then `push-drop` everywhere it was. A start that finds push off and a subscription left unsubscribes it. Forgetting this browser's Pigeon unsubscribes too.
+- **The worker's table**, in the same IndexedDB store: `{ v: 1, to, names, spaces: [{ id, name, devices }] }`, one space per friend's chat, rewritten after every look, whenever the friend list is saved, and when push changes.
+- **The worker** (`/sw.js`), on a push: `checkBell` against the table (see Bells), then always one notification:
+  - `<name> wrote`, `Pigeon: new mail`, or `Someone asked to be friends`, with the Bells table's `tag`
+  - without sound while a Pigeon window is visible, or for a repeat
+  - a push with no payload is junk
+  - five junk in 24 hours: unsubscribes, shows "Pigeon turned notifications off", and leaves a flag for the page
+  - one push at a time, so pushes that come together are each counted
+- Opening a notification opens or focuses Pigeon, which looks for mail. Opening a chat closes its notifications. A push never moves a cursor.
 
 ### Claims
 

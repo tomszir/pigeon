@@ -1,0 +1,19 @@
+defect: a look registers push while relay-only is on, naming the device to its Lighthouses
+test: apps/web src/app/push-registration.test.ts
+expect: registers nowhere while relay-only is on
+
+diff --git i/apps/web/src/apps/messenger/service/push.ts w/apps/web/src/apps/messenger/service/push.ts
+index c3377d1..64b7bb3 100644
+--- i/apps/web/src/apps/messenger/service/push.ts
++++ w/apps/web/src/apps/messenger/service/push.ts
+@@ -314,10 +314,6 @@ export function createPush(deps: PushDeps): Push {
+       serial(async () => {
+         if (state().phase === 'off') return
+         // Relay-only on, or this device taken off your list: off.
+-        if (!deps.allowed()) {
+-          await apply({ type: 'turn-off' })
+-          return
+-        }
+         await reconcile()
+         if (state().phase === 'renewing' && state().fresh === true) {
+           // A new subscription that failed before: tried again, once an hour.

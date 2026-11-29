@@ -1,0 +1,16 @@
+defect: a push registration names your own self tags too, which never ring, telling a Lighthouse more of them
+test: apps/web src/apps/messenger/service/mailbox.test.ts
+expect: never your own
+
+diff --git i/apps/web/src/apps/messenger/service/mailbox.ts w/apps/web/src/apps/messenger/service/mailbox.ts
+index 597b4a3..f3ad061 100644
+--- i/apps/web/src/apps/messenger/service/mailbox.ts
++++ w/apps/web/src/apps/messenger/service/mailbox.ts
+@@ -262,7 +262,6 @@ export function createMailbox(deps: MailboxDeps): Mailbox {
+   const ringingSources = (sources: readonly Source[]) =>
+     sources.filter(
+       (source) =>
+-        source.sender !== deps.self &&
+         source.kinds.some((kind) => kind === 'letter' || kind === 'invite'),
+     )
+ 

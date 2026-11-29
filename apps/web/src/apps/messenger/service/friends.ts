@@ -42,6 +42,8 @@ export interface FriendsDeps {
   readonly initialBlocked: readonly BlockedRecord[]
   /** The farewells that were read from storage. */
   readonly initialFarewells: readonly FarewellRecord[]
+  /** The friend list was saved. */
+  readonly onSaved?: (() => void) | undefined
 }
 
 export interface Friends {
@@ -69,7 +71,7 @@ export function createFriends(deps: FriendsDeps): Friends {
   const { store, clock, friend, setState } = deps
   const friendList = deps.friends
 
-  const saveFriends = () =>
+  const writeFriends = () =>
     store.set(
       KEYS.friends,
       friendList().map(
@@ -109,6 +111,11 @@ export function createFriends(deps: FriendsDeps): Friends {
   const [blocked, setBlocked] = createSignal<readonly BlockedRecord[]>(deps.initialBlocked)
   const isBlocked = (id: PeerId) => blocked().some((record) => record.id === id)
   let farewells: readonly FarewellRecord[] = deps.initialFarewells
+  /** Saves the friend list, then says so: the worker's table follows it (push-table.ts). */
+  const saveFriends = async () => {
+    await writeFriends()
+    deps.onSaved?.()
+  }
 
   return {
     saveFriends,

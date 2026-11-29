@@ -21,6 +21,8 @@ import {
 } from '../platform/crypto/seal-crypto.ts'
 import { createWasmPake } from '../platform/crypto/wasm-pake.ts'
 import { openBrowserSocket } from '../platform/lighthouse/browser-socket.ts'
+import { createBrowserPush } from '../platform/push/browser-push.ts'
+import { generatePushKey, signTokens } from '../platform/push/vapid-tokens.ts'
 import { keepStorage } from '../platform/storage/browser-storage.ts'
 import type { Store } from '../platform/storage/storage.ts'
 import { createBrowserTransport } from '../platform/transport/browser-transport.ts'
@@ -33,6 +35,13 @@ export const SEALING_KEY = 'sealingKey'
 /** Set once Pigeon has asked the browser to keep its storage, so it asks only once. */
 const ASKED_TO_KEEP = 'askedToKeepStorage'
 /** Said where a new identity can't be made. Nothing is stored, so updating the browser is enough. */
+/**
+ * The VAPID `sub` a push service may contact the sender at: this site where it's https, else
+ * the official one (a push service takes only an https or mailto URL).
+ */
+const pushContact = () =>
+  location.protocol === 'https:' ? location.origin : 'https://pigeon.tomszir.com'
+
 export const NO_ED25519 =
   'This browser is too old to make a Pigeon identity: it can’t sign with Ed25519. Update it (Chrome and Edge 137, Firefox 129 and Safari 17 have it) or open Pigeon in another browser.'
 
@@ -89,6 +98,11 @@ export async function startMessenger(
     events,
     seal: { crypto: createWebSealCrypto(), sealer: sealerFor(sealing as StoredSealingKey) },
     lighthouses: OFFICIAL_LIGHTHOUSES,
+    push: {
+      device: createBrowserPush(),
+      newKey: () => generatePushKey(),
+      sign: (key, endpoint, now) => signTokens(key, endpoint, pushContact(), now),
+    },
     lighthouseClient: (address) =>
       createLighthouseClient({
         address,

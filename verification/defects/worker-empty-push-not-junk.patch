@@ -1,0 +1,17 @@
+defect: a push with no payload shows plain text and isn't counted as junk, so a hostile Lighthouse can ring a closed device without end
+test: apps/web src/sw/push-worker.test.ts
+expect: counts a push with no payload as junk
+
+diff --git i/apps/web/src/sw/push-worker.ts w/apps/web/src/sw/push-worker.ts
+index 34c1579..0ec00d2 100644
+--- i/apps/web/src/sw/push-worker.ts
++++ w/apps/web/src/sw/push-worker.ts
+@@ -95,7 +95,7 @@ export async function handlePush(
+     deps.visible(),
+   ])
+   // Nothing to check it against: push is turning off, or the page hasn't written the table yet.
+-  if (!isPushTable(table) || !isStoredSealingKey(sealing)) {
++  if (!isPushTable(table) || !isStoredSealingKey(sealing) || data === undefined) {
+     await deps.show({ title: NOTICE.plain, tag: 'pigeon', silent })
+     return undefined
+   }

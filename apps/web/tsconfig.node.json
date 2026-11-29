@@ -11,6 +11,7 @@
     "site-headers.test.ts",
     "version-file.ts",
     "version-file.test.ts",
+    "service-worker-file.ts",
     "share-card.ts",
     "e2e"
   ]
