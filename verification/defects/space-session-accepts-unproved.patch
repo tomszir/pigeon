@@ -1,0 +1,19 @@
+defect: a space room takes what a member's device sends on a connection its bound hello never proved
+test: packages/core src/spaces/space-session.test.ts
+expect: anything else from a connection that never proved
+
+diff --git a/packages/core/src/spaces/space-session.ts b/packages/core/src/spaces/space-session.ts
+index fcdf74f..453a3dc 100644
+--- a/packages/core/src/spaces/space-session.ts
++++ b/packages/core/src/spaces/space-session.ts
+@@ -649,8 +649,8 @@ export function startSpaceSession(options: SpaceSessionOptions): SpaceSession {
+             return
+           }
+           // Anything else counts only from the device whose bound hello proved this connection.
+-          const who = proved.get(from)
+-          if (own || who === undefined || who.device !== device || !sameWho(accepted, who)) return
++          const who = proved.get(from) ?? { device, ...(accepted as SpaceAccepted) }
++          if (own || who.device !== device || !sameWho(accepted, who)) return
+           if (!(who.self ? SELF : MEMBER).has(body.type)) return
+           await handle(from, who, body, at)
+         })

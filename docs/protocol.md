@@ -387,6 +387,7 @@ In pair and self rooms a connection counts as a device only once that device has
   - In the last hour of a UTC day tomorrow's room is joined too, and in the first hour yesterday's, so clocks less than an hour apart still meet. One pair session spans the rooms (`pairing/pair-rooms.ts`).
 - `pair:<hash of both ids>`: base32 SHA-256 of `pigeon/pair/v1`, then the two ids sorted, newline-separated. Anyone knowing both ids can compute it, so it's never joined. It is the chat's id: pair envelopes and chat entries are signed for it in every pair room.
 - `self:<daily name>`: where your own devices meet, from the self secret (see The self room).
+- `space:<base32 HMAC-SHA256(secret, "pigeon/space/v1/" + UTC date)>`: where a group's member devices meet, from the space secret (`spaceRoomsAt`). Locked with base32 HKDF-SHA256 of the secret (no salt, info `pigeon/space/password`, 32 bytes), with the same midnight overlap as pair rooms. See The space room.
 - While a secret is replaced, the old secret's pair or self rooms too, until the other side is seen holding the new one (see Replacing a secret).
 - `link/v2:<nameplate>` and `link/v2:<hash of the link's secret>`: one pair per device-link code, used once (see Linking and Live codes).
 - `invite/v2:<nameplate>` and `invite/v2:<hash of the link's secret>`: one pair per live invite code, used once (see Live codes).
@@ -397,7 +398,7 @@ In pair and self rooms a connection counts as a device only once that device has
 
 - Every message is an envelope `{ v: 1, from, room, at, body, sig }` in canonical JSON (keys sorted), at most 64 KB (files are chunked).
 - `sig` is `from`'s base32 signature over the envelope without `sig`. Naming the room stops replay into another room.
-- In pair and self rooms a bound `hello` ties a connection to its device, which stops replay on another connection.
+- In pair, self and space rooms a bound `hello` ties a connection to its device, which stops replay on another connection.
 - In pair rooms `room` is the chat's id whichever daily room carried it, so a friend in two rooms sends the same envelope to both. `buzz` and `unfriend` are taken once.
 - Dropped: unsigned, oversized, malformed, wrong-room, blocked-sender, and anything in a pair room from a key other than the friend's.
 
@@ -412,6 +413,7 @@ In pair and self rooms a connection counts as a device only once that device has
 | `presence`                                                  | pair, lobby  | status and personal message                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `profile`                                                   | self         | your name, personal message and `changedAt`; the newest wins on your devices                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `log-sync`, `log-entries`                                   | pair, page   | catch up on a signed log                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `space-summary`, `space-state`                              | space        | the group's state by summary, never its secret (see The space room). Space rooms also carry `nonce`, `device-log`, `presence`, `typing`, `bye`, `log-sync` and `log-entries`                                                                                                                                                                                                                                                                                                                                                                               |
 | `typing`, `buzz`                                            | pair         | ephemeral, never stored; typing is resent every 3 s and lapses after 6 s                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `bye`                                                       | pair         | sent as a tab closes (`pagehide`), signed in advance; otherwise the timeout decides                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `unfriend`                                                  | pair         | you removed them; resent until delivered                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
@@ -752,7 +754,7 @@ A secret that may be known beyond the devices that should hold it is replaced wi
 
 ## Group spaces
 
-A group's member list ([ADR-0067](decisions/0067-shared-spaces-for-groups-and-pair-chats.md)): a chain only the owner's list writer signs, and a grow-only set of tombs, passed between member devices in `mail:space` and to your own devices as space cards. Built in `@pigeon/core` (`spaces/`). The space room and the Messenger don't use it yet.
+A group's member list ([ADR-0067](decisions/0067-shared-spaces-for-groups-and-pair-chats.md)): a chain only the owner's list writer signs, and a grow-only set of tombs, passed between member devices in `mail:space` and the space room, and to your own devices as space cards. Built in `@pigeon/core` (`spaces/`). The Messenger doesn't use it yet.
 
 ### Ids and checks
 
@@ -847,6 +849,17 @@ The same pure function decides it in the Messenger and in the model-based test (
 
 - The newest `gen` all of that member's active devices are known to hold, by their summaries or a receipt for mail sealed under it, never past the newest held.
 - A device not heard from counts as holding the `gen` in force at the member's newest live `add`, which its welcome carried (0 for the owner).
+
+### The space room
+
+- Envelopes name `space:<id>` as their `room`, whichever daily room carried them. One session (`startSpaceSession`) spans the rooms.
+- A connection is proved as in Proving a connection, by a device the Messenger's `accepts` takes: active on a live member's newest log, or another of your own devices. A departed member's device with an old secret gets the device log and a `nonce`, nothing else. A nonce from a device not taken yet is answered once it is.
+- `recheck` drops every proved connection `accepts` no longer takes, at once. A member is offline once their last proved connection goes.
+- On proving, and on `announceSpace` after a change: `space-summary` with this device's summary (as in The space mailbox), then `log-sync`.
+  - A summary that differs from yours is answered with what that device lacks, as `space-state`, and with your own summary, once per pair of summaries, so the other side sends what you lack.
+  - `space-state` is `{ space, summary, chain, tombs, logs, books }`: the `mail:space` fields without `secret` or `pad`, at most 60 KB. One with any other field is refused. Its items count by their own signatures, as in Opening. The secret travels only in mail.
+- `log-sync` answers carry only entries that count by `authors` (a departed member's up to their cut), so every device settles on the same chat.
+- `presence`, `typing` and `bye` go only to live co-members' proved connections, never your own devices.
 
 ### Lighthouse statements
 
