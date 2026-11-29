@@ -955,6 +955,7 @@ Chats and guestbooks are signed append-only logs.
 - Put at every Lighthouse on the recipient's list (said in `hello` as `lighthouses`, the official ones when unknown).
 - A blob's id is SHA-256 of its tag, blob and drops (and owner, for a claimed blob), so the same bytes put unclaimed by someone else never stand in for it.
 - Each device that takes mail drops its copy and puts a signed `receipt` back. Senders put again until each device's receipt comes.
+- A letter is taken once per (sender, `from`, id). A receipt counts only from a device the letter to its `sender` waited on, so under a group's tags no member can receipt for another.
 - Mail counts only from a device active on the sender's newest log. A farewell from a device since removed is undone.
 
 ### Operations
@@ -1211,16 +1212,22 @@ A group's chat goes by letter too ([ADR-0066](decisions/0066-letters-and-groups-
   - your own other devices get the chat as `mail:sync` pages (Chats on your devices, by the group's id), never as letters
   - nothing while the group waits or is closed, or you're out
 - **What each member is mailed:** this device's entries they aren't known to have, written under a `list` that already held their newest live `add`. Nothing written before they joined, or while they were out. One id for the letter, and each member's blob holds only their entries, under its own content key.
+  - A message's `list` is the chain head when it's written, kept at once. One whose `list` wasn't kept (the tab closed first) is never mailed, never given a newer one.
+  - One letter is under one `list`: a batch spanning two is split.
+  - At most 50 letters per member wait for receipts. A member at the cap waits for some, and the others go on being mailed.
+  - A member whose blob can't go (no key, no tags) stops there until the next run, so what they're mailed has no gap.
 - **Tags and Lighthouses**, as `mail:space` picks them: the space tags of that member's sealing `gen`. Between friends, the pair tags while one of the member's devices hasn't been heard from, or is left behind. At the Lighthouses of the member's statement, else a friend's own list, else the official ones.
 - **Members in the room** get the entries there. One who stays connected 3 seconds counts as given them, and one whose device syncs is answered with what it lacks. Only members not connected are mailed, and a member whose last connection goes is mailed what they lack.
-- **Re-puts** keep the members first sealed to, less anyone out since or a closed group. Each member's devices are worked out again from their newest log, a device linked since among them. While the group waits, nothing is put and nothing dropped.
+- **Re-puts** keep the members first sealed to, less anyone out since, a closed group, or a member whose newest live `add` is after the letter's `list` (removed and added again since). Each member's devices are worked out again from their newest log, a device linked since among them. While the group waits, nothing is put and nothing dropped.
 - **Taking**, by whichever tags it came:
-  - you're live in the group, and it isn't from you
+  - it isn't from you, and the group isn't closed
   - the sender is named by the group, and the letter's `head` is no newer than the log held for them. A newer `head` leaves the letter, unreceipted, and this device's summary goes to the sender's devices once per head, so the newer log comes. A left letter is tried again after each mail check.
-  - `from` is active on the sender's newest log, and the sender is its claimant
+  - `from` is active on the sender's newest log, and the sender is any valid claimant of it (Group spaces: a member whose log lists it, or the identity alone for an identity key the group names)
+  - its `list` is in the chain held, and you're live in the group as held. Otherwise it's left, unreceipted, and this device's summary goes to the owner's and sender's devices once per chain head: an `add` (of the sender, or of you) may be on its way. So is one from a sender the group doesn't name yet.
+  - one whose `from` fails these checks is neither taken nor receipted
   - entries merge with the space room's checks: a departed member's only up to their cut, each device as its claimant's
-- **Receipts** go per device, under the tags it came by, to the sender's devices by the group's book: the space tags for the sender's identity, or the pair tags.
-- **Who has a message:** a member whose device receipted a letter carrying it, or whose device said in a room sync that it holds it. Each message of yours says who has it, who it's mailed to, who it isn't mailed to yet ("Not mailed to Sam yet": no key, or no Lighthouse took it), and who was added after its `list`.
+- **Receipts** go per device, under the tags it came by, to the sender's devices by the group's book: the space tags for the sender's identity, or the pair tags. A chat letter's goes only to a member still in the group.
+- **Who has a message:** a member whose awaited device receipted a letter carrying it, or whose device said in a room sync that it holds it. Each message of yours says who has it, who it's mailed to (a Lighthouse took their blob, first or on a put again), who it isn't mailed to yet ("Not mailed to Sam yet": no key, or no Lighthouse took it, and it waits in the outbox, put again at each mail check), and who was added after its `list`.
 - **Bells** ring as for a friend's letter, naming `space:<id>`, which the worker's table doesn't hold yet, so they show plain text.
 
 ### Limits
