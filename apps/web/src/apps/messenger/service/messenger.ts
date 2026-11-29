@@ -23,6 +23,7 @@ import type {
 import type { Accessor } from 'solid-js'
 import type { PushSupport } from '../../../platform/push/push.ts'
 import type { DeviceStatus, DeviceView } from './devices.ts'
+import type { GroupDelivery } from './group-letters.ts'
 import type { GroupError, GroupView } from './group-spaces.ts'
 import type {
   AskResult,
@@ -242,6 +243,14 @@ export interface MessengerGroups {
   ) => Promise<Result<void, GroupError>>
   /** Writes in the group's chat, to the members in its rooms now (group letters are #311). */
   sendGroup(id: string, text: string): Promise<void>
+  /** Call on every edit of a group's draft; it throttles what goes on the wire. */
+  typingGroup: (id: string, active: boolean) => void
+  /**
+   * Where one of a group's messages stands (#311): members who have it, those it's mailed to,
+   * those it isn't mailed to yet ("Not mailed to Sam yet"), and those added after the list it was
+   * written under. Undefined for a group not held, or with no mail.
+   */
+  groupDelivery: (id: string, entry: LogEntry) => GroupDelivery | undefined
   markGroupRead: (id: string) => void
   /** "<Owner> added you to <Group>": seen. */
   dismissGroupNotice: (id: string) => Promise<void>

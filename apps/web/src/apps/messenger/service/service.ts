@@ -75,6 +75,7 @@ import {
   requestKey,
   type SealCrypto,
   type Sealer,
+  type SealingKey,
   type SharedOp,
   type SharedView,
   type Signer,
@@ -112,11 +113,13 @@ import {
   renewsOnTake,
 } from './friend-cards.ts'
 import { createFriends, type FriendStore, nameOf } from './friends.ts'
+import { createGroupLetters, type GroupDelivery, type GroupLetters } from './group-letters.ts'
 import {
   createGroupSpaces,
   type GroupLetter,
   type GroupSource,
   type GroupSpaces,
+  groupIdOf,
   groupKey,
 } from './group-spaces.ts'
 import { createIdentityMoves } from './identity-moves.ts'
@@ -140,7 +143,7 @@ import type {
 } from './messenger.ts'
 import { createPush, type Push } from './push.ts'
 import { PUSH_TABLE, type PushTable } from './push-table.ts'
-import { createRecipients } from './recipients.ts'
+import { createRecipients, groupOfLetter } from './recipients.ts'
 import {
   begin,
   consider,
@@ -468,11 +471,19 @@ export async function createMessenger(deps: MessengerDeps) {
             mailWaits.looked(lighthouse, looked)
             if (looked.complete) readToEnd.push(lighthouse)
           },
-          onReceipt: (sender, id) => void letters?.receipted(sender, id).catch(() => undefined),
-          onStored: (to, id, where) => void letters?.stored(to, id, where).catch(() => undefined),
+          onReceipt: (sender, id) => {
+            void letters?.receipted(sender, id).catch(() => undefined)
+            void groupLetters?.receipted(sender, id).catch(() => undefined)
+          },
+          onStored: (to, id, where) => {
+            void letters?.stored(to, id, where).catch(() => undefined)
+            void groupLetters?.stored(id, where).catch(() => undefined)
+          },
         })
   /** Messages left at friends' Lighthouses while they're away, once friends are loaded. */
   let letters: Letters | undefined
+  /** A group's messages left at each member's Lighthouses, once groups are loaded. */
+  let groupLetters: GroupLetters | undefined
   /** This look's Lighthouses that it read to the end: push registers only at those. */
   let readToEnd: LighthouseAddress[] = []
   /** Push while Pigeon is closed, where the browser has it and mail goes through Lighthouses. */
@@ -528,6 +539,12 @@ export async function createMessenger(deps: MessengerDeps) {
       if (groupsReady === undefined) throw new Error('groups not loaded')
       return groupsReady.resendTo(space, member, secret)
     },
+    groupLetterList: async (space, member) => {
+      if (groupsReady === undefined) throw new Error('groups not loaded')
+      const devices = groupsReady.letterReput(space, member)
+      if (devices === 'wait') throw new Error('the group waits')
+      return { devices, keys: await groupLetterKeys(space, member, devices) }
+    },
   })
 
   /**
@@ -546,6 +563,9 @@ export async function createMessenger(deps: MessengerDeps) {
     // (on a newer device log, or a welcome's other pages), neither receipted nor dropped.
     if (letter.kind === SPACE_MAIL_KIND) return !spaceLeft.has(letter)
     if (letter.kind === 'letter') {
+      // A group's chat: by whichever tags it came, it's taken by the group's rules alone.
+      const group = groupOfLetter(letter.body)
+      if (group !== undefined) return groupLetters?.take(group, letter, through) ?? false
       if (letters === undefined) return true
       // Your own devices pass chats in `mail:sync` pages, never as letters.
       if (letter.sender === self) return true
@@ -716,7 +736,7 @@ export async function createMessenger(deps: MessengerDeps) {
       sources.push({
         sender: undefined,
         secret: source.secret,
-        kinds: [SPACE_MAIL_KIND, 'receipt'],
+        kinds: [SPACE_MAIL_KIND, 'letter', 'receipt'],
         replyTo: (letter) => groupReplyTo(source, letter),
       })
     // Friends you removed: their receipts for your farewell come under the same secret, and
@@ -765,6 +785,7 @@ export async function createMessenger(deps: MessengerDeps) {
     await carryOutDecisions()
     // What waits to be mailed to friends who are away: written before a close, or held back.
     for (const view of friendList()) void letters?.resume(view.id).catch(() => undefined)
+    for (const id of groups.holds()) void groupLetters?.resume(id).catch(() => undefined)
     // A farewell every device of theirs has a receipt for was heard: nothing more to say.
     // One that only expired wasn't, and goes on being said in person.
     for (const id of heard)
@@ -828,8 +849,11 @@ export async function createMessenger(deps: MessengerDeps) {
     onEvent: (id, event) =>
       (handlers[event.type] as (id: PeerId, event: PairEvent) => void)(id, event),
     onGroupEvent: (key, event) => groups.heard(key, event),
-    // Group letters are #311: a group's chat goes in its rooms only.
-    wrote: (id) => (id.startsWith('space:') ? undefined : letters?.wrote(id)),
+    wrote: (key) => {
+      const group = groupIdOf(key)
+      if (group === undefined) letters?.wrote(key)
+      else groupLetters?.wrote(group)
+    },
   })
 
   /** Every group this device holds (group-spaces.ts), shown through `groupsVersion`. */
@@ -868,9 +892,63 @@ export async function createMessenger(deps: MessengerDeps) {
       heldGroups = held
     },
     onMessage: (group, entry) => events.onGroupMessage?.(group, entry),
+    // What this device wrote goes to your others as soon as a letter to a member would.
+    onLog: (_id, wrote) => sharedLog.chatsChanged(wrote ? SYNC_WAIT_MS : undefined),
+    onHas: (id, member, have) => groupLetters?.synced(id, member, have),
+    onLeft: (id) => void groupLetters?.resume(id).catch(() => undefined),
+    sleep: clock.sleep,
     stopped: () => closed || devices.status() !== 'active',
   })
   groupsReady = groups
+
+  /** The keys of a member's devices for a group letter: the group's book, else a friend's book. */
+  async function groupLetterKeys(
+    id: string,
+    member: PeerId,
+    list: readonly PeerId[],
+  ): Promise<SealingKey[]> {
+    const to = groups.letterTo(id, member, list)
+    const book = friend(member) !== undefined ? await mailBook(member) : undefined
+    return list.flatMap((device) => {
+      const key = to?.keys.find((one) => one.device === device) ?? book?.keys[device]
+      return key?.hpke === undefined ? [] : [key]
+    })
+  }
+
+  /**
+   * One member's blob of a group chat letter: sealed to their active devices with a key, under
+   * the tags a `mail:space` to them would go under, at their statement's Lighthouses.
+   */
+  async function mailGroupChat(
+    id: string,
+    member: PeerId,
+    letter: { readonly id: string; readonly body: Json },
+    onStored: (where: readonly LighthouseAddress[]) => void,
+  ): Promise<'queued' | 'no-key' | 'no'> {
+    if (mailbox === undefined || closed) return 'no'
+    const list = groups.letterRecipients(id).get(member) ?? []
+    const to = groups.letterTo(id, member, list)
+    if (to === undefined) return 'no'
+    const keys = await groupLetterKeys(id, member, list)
+    if (keys.length === 0) return 'no-key'
+    const secret =
+      to.under.kind === 'pair'
+        ? friendMailSecret(member)
+        : to.under.kind === 'space'
+          ? to.under.secret
+          : undefined
+    if (secret === undefined) return 'no'
+    const book = friend(member) !== undefined ? await mailBook(member) : undefined
+    const where = groupLighthouses(member, to.lighthouses, book)
+    if (where.length === 0) return 'no'
+    await mailbox.send(
+      'letter',
+      { identity: member, secret, keys, lighthouses: where },
+      letter.body,
+      { id: letter.id, onStored },
+    )
+    return closed ? 'no' : 'queued'
+  }
 
   /**
    * One `mail:space` letter, sealed to the member devices the group's book (or, for a friend,
@@ -1061,12 +1139,15 @@ export async function createMessenger(deps: MessengerDeps) {
       },
     },
     chats: {
-      held: () =>
-        friendList().flatMap((view) =>
+      // A group's chat goes by its id, in the namespace incarnations share (ADR-0067).
+      held: () => [
+        ...friendList().flatMap((view) =>
           heldInc(view) === undefined
             ? []
             : [{ inc: view.inc as string, log: view.log, read: view.read }],
         ),
+        ...groups.chats().map((chat) => ({ inc: chat.id, log: chat.log, read: chat.read })),
+      ],
       take: (states, pages) => takeChats(states, pages),
     },
   })
@@ -1118,7 +1199,12 @@ export async function createMessenger(deps: MessengerDeps) {
       ),
     )
     let marked = false
+    const groupIds = new Set(groups.holds())
     for (const [inc, said] of states) {
+      if (groupIds.has(inc)) {
+        if (said.read !== undefined) await groups.takeRead(inc, said.read)
+        continue
+      }
       const id = byInc.get(inc)
       const view = id === undefined ? undefined : state.friends[id]
       if (id === undefined || view === undefined || said.read === undefined) continue
@@ -1134,7 +1220,8 @@ export async function createMessenger(deps: MessengerDeps) {
     const ended = sharedLog.view().ended
     // Pages name the space they're of by its id, the friendship's incarnation.
     for (const page of pages)
-      if (!ended.has(page.inc)) await spaces.takePage(page.inc, page.entries)
+      if (groupIds.has(page.inc)) await groups.takeEntries(page.inc, page.entries, true)
+      else if (!ended.has(page.inc)) await spaces.takePage(page.inc, page.entries)
   }
   /**
    * What your devices decided on requests through this device's links, carried out here, the
@@ -2215,6 +2302,28 @@ export async function createMessenger(deps: MessengerDeps) {
     })
   for (const view of friendList()) void letters?.load(view.id).catch(() => undefined)
 
+  if (mailbox !== undefined)
+    groupLetters = createGroupLetters({
+      store,
+      device: signer.id,
+      random: deps.random,
+      now: clock.now,
+      sleep: clock.sleep,
+      stopped: () => closed || devices.status() !== 'active',
+      groups: {
+        chat: (id) => groups.log(id),
+        recipients: (id) => groups.letterRecipients(id),
+        head: (id) => groups.listHead(id),
+        indexOf: (id, list) => groups.listIndex(id, list),
+        addedAt: (id) => groups.addedAt(id),
+        online: (id) => spaces.members(groupKey(id)),
+        check: (id, letter) => groups.checkLetter(id, letter),
+        takeEntries: (id, entries) => groups.takeEntries(id, entries),
+      },
+      seal: (id, member, letter, onStored) => mailGroupChat(id, member, letter, onStored),
+    })
+  for (const id of groups.holds()) void groupLetters?.load(id).catch(() => undefined)
+
   if (mailbox !== undefined && deps.seal !== undefined && makeClient !== undefined)
     inviteLinks = await loadInviteLinks({
       crypto,
@@ -3113,6 +3222,20 @@ export async function createMessenger(deps: MessengerDeps) {
       const trimmed = text.trim()
       if (trimmed === '' || devices.status() !== 'active' || !groups.canChat(id)) return
       await spaces.send(groupKey(id), trimmed)
+      lookSoon(MAIL_AFTER_SEND_MS)
+    },
+    /** Call on every edit of a group's draft; it throttles what goes on the wire. */
+    typingGroup: (id: string, active: boolean) => spaces.typing(groupKey(id), active),
+    /**
+     * Where one of a group's messages stands: who has it, who it's mailed to and who it isn't
+     * mailed to yet, and who joined after it was written.
+     */
+    groupDelivery(id: string, entry: LogEntry): GroupDelivery | undefined {
+      groupsVersion()
+      const view = groups.group(id)
+      if (view === undefined || groupLetters === undefined) return undefined
+      const others = view.members.filter((member) => !member.you).map((member) => member.id)
+      return groupLetters.delivery(id, entry, others)
     },
     markGroupRead: (id: string) => {
       void groups.markRead(id).catch(() => undefined)
@@ -3258,7 +3381,8 @@ export async function createMessenger(deps: MessengerDeps) {
      * acted on and a pair secret being replaced are kept as they go and picked up on the next
      * start), so it isn't counted.
      */
-    inFlight: () => writes.size > 0 || (letters?.busy() ?? false),
+    inFlight: () =>
+      writes.size > 0 || (letters?.busy() ?? false) || (groupLetters?.busy() ?? false),
     /** For a closing tab: friends see you go offline at once. */
     goodbye() {
       spaces.goodbye()
