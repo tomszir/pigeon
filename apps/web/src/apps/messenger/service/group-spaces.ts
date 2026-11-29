@@ -613,8 +613,12 @@ export async function createGroupSpaces(deps: GroupDeps) {
     }
   }
 
-  /** Starts, moves or stops a group's session to match what it is now; never waits on one. */
-  function syncSession(id: string) {
+  /**
+   * Starts, moves or stops a group's session to match what it is now; never waits on one. With
+   * `announce`, what's held changed: the room is told. Never otherwise, so a peer whose state
+   * changes nothing here isn't answered again and again.
+   */
+  function syncSession(id: string, announce = false) {
     const spaces = deps.spaces
     if (spaces === undefined) return
     sessionQueue = sessionQueue
@@ -638,7 +642,7 @@ export async function createGroupSpaces(deps: GroupDeps) {
           group.roomSecret = spelled
           await spaces.sync(key)
         }
-        spaces.announceSpace(key)
+        if (announce) spaces.announceSpace(key)
       })
       .catch(() => undefined)
   }
@@ -754,8 +758,9 @@ export async function createGroupSpaces(deps: GroupDeps) {
    */
   async function settled(
     group: Group,
-    options: { readonly now?: boolean; readonly news?: boolean },
+    options: { readonly now?: boolean; readonly news?: boolean; readonly quiet?: boolean },
   ) {
+    const before = group.held
     await ensureOwn(group)
     noteGens(group)
     const pinned = await maybePin(group)
@@ -763,19 +768,20 @@ export async function createGroupSpaces(deps: GroupDeps) {
     if (options.now === true || pinned || rekeyed) await sendLetters(group)
     else if (options.news === true || group.fresh.size > 0) schedule(group)
     await save()
-    syncSession(group.id)
+    syncSession(group.id, options.quiet !== true || group.held !== before)
     changed()
   }
 
   /** Takes what came, as it's merged: summaries heard, items new here. */
   async function absorb(group: Group, held: SpaceHeld, heard: ReadonlyMap<PeerId, SpaceSummary>) {
-    await write(group, held)
+    const same = held === group.held
+    if (!same) await write(group, held)
     for (const [device, summary] of heard) {
       group.peers.set(device, heardSpace(group.peers.get(device), summary))
       const member = memberOf(group, device)
       if (member !== undefined) group.heard.add(member)
     }
-    await settled(group, { news: heard.size > 0 })
+    await settled(group, { news: heard.size > 0, quiet: same })
   }
 
   async function newGroup(

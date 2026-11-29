@@ -695,7 +695,9 @@ export async function createMessenger(deps: MessengerDeps) {
         })
     }
     // Groups: `mail:space` from any member under each `gen` this device fetches, and receipts.
-    for (const source of groups.sources())
+    const groupSources = groups.sources()
+    const groupSecrets = new Set(groupSources.map((source) => source.secret))
+    for (const source of groupSources)
       sources.push({
         sender: undefined,
         secret: source.secret,
@@ -705,8 +707,9 @@ export async function createMessenger(deps: MessengerDeps) {
     // Friends you removed: their receipts for your farewell come under the same secret, and
     // so does a farewell of theirs if they removed you too.
     const asked = new Set(sources.map((source) => source.sender))
+    // A group's own source takes the receipts for its letters: one source per tag.
     for (const waiting of await mailbox.waitingOn())
-      if (!asked.has(waiting.identity)) {
+      if (!asked.has(waiting.identity) && !groupSecrets.has(waiting.secret)) {
         const record = farewells().find((other) => other.id === waiting.identity)
         // Under the new secret too, when they may have moved to it before hearing.
         const secrets = new Set([waiting.secret, record?.secret, record?.old])

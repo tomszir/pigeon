@@ -2,8 +2,9 @@ import { emptyLog } from '@pigeon/core'
 import { fireEvent, render, screen } from '@solidjs/testing-library'
 import { createSignal } from 'solid-js'
 import { describe, expect, it, vi } from 'vitest'
+import type { GroupView } from '../service/group-spaces.ts'
 import type { FriendView, Messenger } from '../service/messenger.ts'
-import { BuddyList, friendGroups } from './buddy-list.tsx'
+import { BuddyList, friendGroups, groupRow } from './buddy-list.tsx'
 
 const friend = (over: Partial<FriendView>): FriendView => ({
   id: 'x',
@@ -141,6 +142,7 @@ function named() {
     setProfile: setProfileSpy,
     friends: () => [],
     sentAsks: () => [],
+    groups: () => [],
     inviteLinks: () => [],
     inviteLinksElsewhere: () => [],
     decisionOn: () => undefined,
@@ -235,4 +237,37 @@ describe('looking for mail', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: 'Check for Mail Now' }))
     expect(checkNow).toHaveBeenCalledOnce()
   })
+})
+
+const group = (over: Partial<GroupView>): GroupView => ({
+  id: 'g',
+  key: 'space:g',
+  name: 'Book Club',
+  owner: 'o',
+  ownerName: 'Rook',
+  status: 'open',
+  members: [
+    { id: 'o', name: 'Rook', owner: true, you: false, online: true, devices: ['o'] },
+    { id: 'm', name: 'Mika', owner: false, you: true, online: true, devices: ['m'] },
+  ],
+  live: true,
+  isOwner: false,
+  canWrite: false,
+  gen: 0,
+  log: emptyLog('space:g'),
+  unread: 0,
+  ...over,
+})
+
+it('lists groups apart, by their `space:` key, saying who added you and when one waits', () => {
+  expect(groupRow(group({ addedBy: 'Rook' }))).toEqual({
+    id: 'space:g',
+    name: 'Book Club',
+    presence: 'online',
+    note: '(new)',
+    preview: { text: '2 members' },
+  })
+  expect(groupRow(group({ status: 'waiting', members: [] })).note).toBe('(waiting)')
+  const groups = friendGroups([], () => false, new Map(), {}, [], [group({})])
+  expect(groups.map((one) => one.id)).toEqual(['groups'])
 })
