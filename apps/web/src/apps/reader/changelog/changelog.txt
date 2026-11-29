@@ -6,23 +6,25 @@
 
 0.9.0, 29 November 2026
 ----------------------------------------------
-  * Mail:space, Lighthouse statements and
-    space cards (#307).
-  * Cap push tag prints per range and /48
-    (#326).
-  * Bells on letters and invites (#310).
-  * Push subscriptions, bells relayed as
-    pushes (#308).
-  * Space chain and tombs (#305).
-  * Push while Pigeon is closed (#312).
-  * Space rooms and multi-member space session
-    (#309).
-  * Group spaces in the Messenger (#309).
-  * Group letters and receipts (#311).
-  * Group chat in Panels format (#313).
-  * Push for group letters (#314).
-  * Match group windows to chats and refine
-    push copy.
+  * Private groups of up to 12 friends: chat
+    live or leave letters through Lighthouses
+    while people are offline, and see who has
+    received each message.
+  * Group windows match friend chats, with
+    each member's name and colour on their
+    panels, an envelope for unread letters,
+    typing lines, and a Members drawer.
+  * Leaving takes a group off your list. The
+    owner can remove members or close a group
+    while keeping its history to read.
+  * Install Pigeon to your phone's Home
+    Screen, and turn on notifications per
+    device in Network (on iPhone, from the
+    Home Screen app) to get "You have a
+    letter from..." and "New letter in..."
+    while Pigeon is closed. The push service
+    learns when a push goes, never who wrote
+    or what was said.
 
 0.8.10, 28 November 2026
 ----------------------------------------------
