@@ -1,0 +1,18 @@
+defect: a group letter put again goes to its members' devices as their logs list them, though they've been removed from the group since
+test: apps/web src/apps/messenger/service/group-letters.model.test.ts
+expect: only live members' active devices can open a letter
+
+diff --git a/apps/web/src/apps/messenger/service/group-letters.ts b/apps/web/src/apps/messenger/service/group-letters.ts
+index a1af0b1..37f74b0 100644
+--- a/apps/web/src/apps/messenger/service/group-letters.ts
++++ b/apps/web/src/apps/messenger/service/group-letters.ts
+@@ -158,7 +158,8 @@ export function groupLetterReput(
+   member: PeerId,
+ ): readonly PeerId[] | 'wait' {
+   if (view.status === 'waiting') return 'wait'
+-  return groupLetterRecipients(view, held, me).get(member) ?? []
++  const log = held.logs.get(member)
++  return log === undefined ? [] : [...deviceState(log).active.keys()].filter((d) => d !== me.device)
+ }
+ 
+ // --- What this device keeps -----------------------------------------------------------------
