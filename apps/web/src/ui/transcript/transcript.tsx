@@ -28,8 +28,11 @@ import styles from './transcript.module.css'
 export function Transcript(props: {
   label: string
   entries: readonly TranscriptEntry[]
-  /** The friend's bird, shown beside the last panel of each run of theirs. */
-  bird?: (() => JSX.Element) | undefined
+  /**
+   * The friend's bird, shown beside the last panel of each run of theirs. In a group it's given
+   * the sender's identity (none for a typing line or a letter from several people).
+   */
+  bird?: ((author?: string) => JSX.Element) | undefined
 }) {
   let scroller: HTMLElement | undefined
   createEffect(

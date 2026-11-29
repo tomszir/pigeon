@@ -13,7 +13,7 @@ export function LetterEnvelope(props: {
   /** Whether it's open: kept by the transcript, so a new message doesn't close it. */
   open: boolean
   onOpen: () => void
-  bird?: (() => JSX.Element) | undefined
+  bird?: ((author?: string) => JSX.Element) | undefined
 }) {
   let body: HTMLElement | undefined
   const bodyId = createUniqueId()
@@ -43,7 +43,7 @@ export function LetterEnvelope(props: {
     <div class={classes(styles.letter, props.open && (settled ? styles.opened : styles.opening))}>
       <div class={styles.sealed} aria-hidden={props.open ? 'true' : undefined}>
         <div class={styles.row}>
-          {props.bird?.()}
+          {props.bird?.(props.section.author)}
           <button
             type="button"
             class={styles.seal}

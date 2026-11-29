@@ -297,7 +297,10 @@ function readState(value: unknown): GroupLetterState {
 
 /** Where one message of a group stands, for the chat to say (#237's mark, #313). */
 export interface GroupDelivery {
-  /** Members who have it: one of their devices receipted it, or said in a sync it holds it. */
+  /**
+   * Members who have it: one of their devices receipted it, or said in a sync it holds it. One in
+   * `joinedAfter` too, when a sync says so.
+   */
   readonly has: readonly PeerId[]
   /** Members whose blob carrying it a Lighthouse took, who aren't known to have it yet. */
   readonly mailed: readonly PeerId[]
@@ -312,7 +315,7 @@ export interface GroupDelivery {
   readonly list?: ListHead
   /** The Lighthouse that brought it, for one that came by letter. */
   readonly through?: string
-  /** It's waiting its few seconds, or being sealed and put now. */
+  /** It's in the letter waiting its few seconds, or being sealed and put now. */
   readonly sealing?: boolean
 }
 
@@ -821,8 +824,8 @@ export function createGroupLetters(deps: GroupLettersDeps) {
         const to = letter.to[member]
         return to !== undefined && to.from <= entry.seq && to.upTo >= entry.seq
       }
+      // One added since may hold it all the same, from a sync in the group's rooms.
       const has = members.filter((member) => {
-        if (joinedAfter.includes(member)) return false
         if ((state.held[member]?.[entry.author] ?? 0) >= entry.seq) return true
         return (
           here &&
@@ -851,7 +854,9 @@ export function createGroupLetters(deps: GroupLettersDeps) {
               given(state, member) < entry.seq,
           )
         : []
-      const sealing = here && (waiting.has(id) || mailing.has(id))
+      // The group's next letter is on its way: this message is in it only while someone it's
+      // written to has it neither from the rooms nor by mail.
+      const sealing = here && notMailed.length > 0 && (waiting.has(id) || mailing.has(id))
       return {
         has,
         mailed,

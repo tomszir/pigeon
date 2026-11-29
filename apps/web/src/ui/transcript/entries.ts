@@ -10,6 +10,20 @@ export interface MessageMark {
   readonly text: string
   /** More for the tooltip: "Left at Loft for when Jo's back". */
   readonly detail?: string
+  /**
+   * In a group: where it stands with each member. The mark becomes a button that lists them
+   * under the panel.
+   */
+  readonly people?: readonly MarkPerson[]
+}
+
+/** One member in a group mark's list: "Ren has it", "Sam: not mailed yet". */
+export interface MarkPerson {
+  readonly name: string
+  /** "has it", "mailed, not received yet". */
+  readonly text: string
+  /** Their colour in the group, for the name. */
+  readonly accent?: string
 }
 
 /** A line under a panel: what it waits for, or why it needs a look, with something to do about it. */
@@ -30,6 +44,11 @@ export interface MessageEntry {
   readonly text: string
   /** The sender's chosen font colour. */
   readonly color?: string
+  /**
+   * In a group: the sender's own colour (a CSS colour). Their name is drawn over the run in it,
+   * and their panels' frame takes a tint of it.
+   */
+  readonly accent?: string
   /** When it was written: a run of one sender's messages ends after a quiet stretch. */
   readonly at?: number
   /** The time shown on the last panel of each minute: "6:38 PM". */
@@ -46,8 +65,10 @@ export interface MessageEntry {
 export interface SectionEntry {
   readonly kind: 'section'
   readonly id: string
-  /** Who left them, for the envelope's bird and name. */
+  /** Who left them, for the envelope's name: "Rook", "Ren and Sam". */
   readonly from: string
+  /** Their identity when one person left them all, for the envelope's bird. */
+  readonly author?: string
   /** "Rook left 3 messages while you were away". */
   readonly title: string
   /** "By letter, through Loft". */

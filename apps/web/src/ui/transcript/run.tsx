@@ -1,20 +1,46 @@
 // A run of one sender's messages, drawn as panels: yours on the right in Luna blue, theirs on
 // the left in warm grey with their bird beside the last. A panel carries the time (on the last
-// of each minute) and, when it has one, its mark; a note under it says what it waits for.
-import { createMemo, For, type JSX, Show } from 'solid-js'
+// of each minute) and, when it has one, its mark; a note under it says what it waits for. In a
+// group, each sender's name sits over their run in their colour, and a mark opens the list of
+// where the message stands with each member.
+import { createMemo, createSignal, createUniqueId, For, type JSX, Show } from 'solid-js'
 import { classes } from '../classes/classes.ts'
-import type { MessageEntry } from './entries.ts'
+import type { MessageEntry, MessageMark } from './entries.ts'
 import styles from './run.module.css'
 
-function Mark(props: { message: MessageEntry }) {
+function Mark(props: {
+  message: MessageEntry
+  /** For a group's mark: whether its list is open, and the list's id. */
+  listed?: boolean
+  listId?: string
+  onToggle?: () => void
+}) {
+  const icon = (mark: MessageMark) => classes(styles.mark, styles[mark.state])
   return (
     <Show when={props.message.mark}>
       {(mark) => (
-        <span
-          class={classes(styles.mark, styles[mark().state])}
-          title={mark().detail ?? mark().text}
-          aria-hidden="true"
-        />
+        <Show
+          when={mark().people !== undefined && props.onToggle}
+          fallback={
+            <span class={icon(mark())} title={mark().detail ?? mark().text} aria-hidden="true" />
+          }
+        >
+          <button
+            type="button"
+            class={styles.markButton}
+            title={mark().detail ?? mark().text}
+            aria-label={`${mark().text}: who has it`}
+            aria-expanded={props.listed === true}
+            aria-controls={props.listId}
+            onClick={() => props.onToggle?.()}
+            onKeyDown={(event) => {
+              // Escape closes an open list.
+              if (event.key === 'Escape' && props.listed === true) props.onToggle?.()
+            }}
+          >
+            <span class={icon(mark())} aria-hidden="true" />
+          </button>
+        </Show>
       )}
     </Show>
   )
@@ -30,6 +56,9 @@ function Panel(props: {
   order?: number | undefined
 }) {
   const note = () => props.message.note
+  const people = () => props.message.mark?.people
+  const [listed, setListed] = createSignal(false)
+  const listId = createUniqueId()
   return (
     <div
       class={classes(
@@ -37,8 +66,12 @@ function Panel(props: {
         props.first && styles.first,
         props.last && styles.last,
         props.order !== undefined && styles.arriving,
+        props.message.accent !== undefined && !props.message.own && styles.accented,
       )}
-      style={props.order === undefined ? {} : { '--order': props.order }}
+      style={{
+        ...(props.order === undefined ? {} : { '--order': props.order }),
+        ...(props.message.accent === undefined ? {} : { '--accent': props.message.accent }),
+      }}
     >
       <p
         class={styles.text}
@@ -82,8 +115,29 @@ function Panel(props: {
               </time>
             )}
           </Show>
-          <Mark message={props.message} />
+          <Mark
+            message={props.message}
+            listed={listed()}
+            listId={listId}
+            onToggle={() => setListed((open) => !open)}
+          />
         </span>
+      </Show>
+      <Show when={people()}>
+        {(list) => (
+          <ul id={listId} class={styles.people} aria-label="Who has it" hidden={!listed()}>
+            <For each={list()}>
+              {(person) => (
+                <li>
+                  <b style={person.accent === undefined ? {} : { color: person.accent }}>
+                    {person.name}
+                  </b>{' '}
+                  {person.text}
+                </li>
+              )}
+            </For>
+          </ul>
+        )}
       </Show>
     </div>
   )
@@ -93,11 +147,13 @@ export function Run(props: {
   from: string
   entries: readonly MessageEntry[]
   /** The friend's bird, beside the last panel of theirs. */
-  bird?: (() => JSX.Element) | undefined
+  bird?: ((author?: string) => JSX.Element) | undefined
   /** Set inside an opening letter: the position of this run's first panel among its panels. */
   firstOrder?: number | undefined
 }) {
   const own = () => props.entries[0]?.own === true
+  /** A group sender's colour: their name is drawn over the run. */
+  const accent = () => (own() ? undefined : props.entries[0]?.accent)
   const lastOfMinute = (index: number) =>
     index === props.entries.length - 1 ||
     props.entries[index + 1]?.time !== props.entries[index]?.time
@@ -108,10 +164,17 @@ export function Run(props: {
   return (
     <div class={classes(styles.run, own() && styles.mine)}>
       <Show when={!own() && props.bird}>
-        {(bird) => <span class={styles.bird}>{bird()()}</span>}
+        {(bird) => <span class={styles.bird}>{bird()(props.entries[0]?.author)}</span>}
       </Show>
       <div class={styles.column}>
-        <p class={styles.words}>{props.from} says:</p>
+        <Show when={accent()} fallback={<p class={styles.words}>{props.from} says:</p>}>
+          {(colour) => (
+            <p class={styles.name} style={{ color: colour() }}>
+              {props.from}
+              <span class={styles.words}> says:</span>
+            </p>
+          )}
+        </Show>
         <For each={ids()}>
           {(id, index) => {
             let latest = byId().get(id) as MessageEntry
@@ -136,7 +199,10 @@ export function Run(props: {
 }
 
 /** The friend writing: "Rook is writing a message...", as a faint panel of theirs. */
-export function TypingPanel(props: { text: string; bird?: (() => JSX.Element) | undefined }) {
+export function TypingPanel(props: {
+  text: string
+  bird?: ((author?: string) => JSX.Element) | undefined
+}) {
   return (
     <div class={styles.run}>
       <Show when={props.bird}>{(bird) => <span class={styles.bird}>{bird()()}</span>}</Show>

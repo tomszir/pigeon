@@ -119,6 +119,15 @@ describe('groups in the Messenger', () => {
         .sort(),
     ).toEqual([owner.messenger.self, ann.messenger.self].sort())
     expect(ann.messenger.group(id)?.gen).toBe(1)
+    // The chat's lines (#313): who made it, who joined, and who was removed, as Ann sees it.
+    expect(
+      ann.messenger.group(id)?.events.map((event) => [event.kind, 'name' in event && event.name]),
+    ).toEqual([
+      ['open', 'Book Club'],
+      ['add', 'Ann'],
+      ['add', 'Ben'],
+      ['remove', 'Ben'],
+    ])
     // Ben holds no secret past the one before his removal, whatever he heard.
     expect((ben.messenger.group(id)?.gen ?? 0) <= 1).toBe(true)
     await flush(800)
@@ -151,6 +160,13 @@ describe('groups in the Messenger', () => {
     await lookAll(clock, ben)
     expect(owner.messenger.group(id)?.status).toBe('closed')
     expect(ben.messenger.group(id)?.status).toBe('closed')
+    expect(ben.messenger.group(id)?.events.map((event) => event.kind)).toEqual([
+      'open',
+      'add',
+      'add',
+      'leave',
+      'close',
+    ])
   })
 
   it("points the owner's other devices at the writer, and passes the group to them as a card", async () => {
