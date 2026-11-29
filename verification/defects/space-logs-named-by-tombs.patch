@@ -1,0 +1,24 @@
+defect: a tomb names the device log a space keeps, so a member's made-up leavers fill the 64 log slots and block new members
+test: packages/core src/spaces/space-mail.test.ts
+expect: names device logs only by the owner
+
+diff --git a/packages/core/src/spaces/space-mail.ts b/packages/core/src/spaces/space-mail.ts
+index 1fc4435..c87b85c 100644
+--- a/packages/core/src/spaces/space-mail.ts
++++ b/packages/core/src/spaces/space-mail.ts
+@@ -689,6 +689,7 @@ export async function spaceOwnerOf(
+ export function namedInSpace(space: Space): Set<PeerId> {
+   const out = new Set<PeerId>([space.owner])
+   for (const entry of space.entries) if (entry.kind === 'add') out.add(entry.member)
++  for (const tomb of space.tombs) out.add(tomb.member)
+   return out
+ }
+ 
+@@ -752,6 +753,7 @@ async function mergePartLogs(
+     logs,
+   )
+   const wanted = namedInSpace(checked)
++  for (const body of parts) for (const tomb of body.tombs) if (isSpaceTomb(tomb)) wanted.add(tomb.member)
+   for (const body of parts)
+     for (const log of body.logs) await mergeSpaceLogInto(crypto, logs, log, wanted)
+ }

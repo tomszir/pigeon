@@ -387,11 +387,22 @@ export {
   syncBody,
   syncCounts,
 } from './shared-log/sync.ts'
+export type { LighthouseStatement } from './spaces/lighthouses.ts'
+export {
+  isLighthouseStatement,
+  LIGHTHOUSES_CONTEXT,
+  MAX_STATEMENT_LIGHTHOUSES,
+  newerStatement,
+  STATEMENT_AHEAD_MS,
+  signLighthouses,
+  statementCounts,
+} from './spaces/lighthouses.ts'
 export type {
   MemberStatus,
   Space,
   SpaceLogs,
   SpaceMember,
+  SpacePending,
   SpaceStatus,
   SpaceView,
   SpaceWrite,
@@ -401,7 +412,11 @@ export type {
 export {
   appendSpaceEntry,
   chatCounts,
+  decidingTombs,
   emptySpace,
+  heldChain,
+  heldView,
+  MAX_PENDING,
   memberStatus,
   mergeSpace,
   openSpace,
@@ -409,6 +424,8 @@ export {
   signSpaceTomb,
   spaceView,
 } from './spaces/space.ts'
+export type { SpaceCardsTaken } from './spaces/space-card.ts'
+export { SPACE_CARD_BYTES, spaceCards, takeSpaceCards } from './spaces/space-card.ts'
 export type {
   SpaceChange,
   SpaceEntry,
@@ -433,6 +450,42 @@ export {
   secretCheck,
   spaceIdOf,
 } from './spaces/space-entry.ts'
+export type {
+  MemberSummary,
+  SpaceBook,
+  SpaceHead,
+  SpaceHeld,
+  SpaceLetter,
+  SpaceMailIn,
+  SpacePeer,
+  SpacePlanOptions,
+  SpaceSelf,
+  SpaceSummary,
+  SpaceTaken,
+} from './spaces/space-mail.ts'
+export {
+  deviceLogHead,
+  heardSpace,
+  MAX_BOOK_KEYS,
+  MAX_WELCOME_PAGES,
+  mergeSpaceLog,
+  padSpaceBody,
+  plainDeviceLog,
+  planSpaceMail,
+  putBook,
+  readSpaceMailBody,
+  readSpaceSummary,
+  SPACE_LETTER_BYTES,
+  SPACE_LETTERS_PER_DAY,
+  SPACE_MAIL_KIND,
+  SPACE_MAIL_WAIT_MS,
+  SPACE_PADS,
+  sealingGen,
+  spaceNews,
+  spaceRecipients,
+  summarizeSpace,
+  takeSpaceMail,
+} from './spaces/space-mail.ts'
 export type {
   ChannelBinding,
   ConnectionId,

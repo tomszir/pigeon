@@ -1,0 +1,18 @@
+defect: a Lighthouse statement counts from a device after its removal from the identity's log
+test: packages/core src/spaces/space-mail.test.ts
+expect: count from a device active on the identity
+
+diff --git a/packages/core/src/spaces/lighthouses.ts b/packages/core/src/spaces/lighthouses.ts
+index 5ecd749..a53670c 100644
+--- a/packages/core/src/spaces/lighthouses.ts
++++ b/packages/core/src/spaces/lighthouses.ts
+@@ -132,7 +132,8 @@ export async function statementCounts(
+     return false
+   // Only while its device is on the list: a removed device's statement, backdated or not, would
+   // keep a member's mail at a Lighthouse they never chose until they happened to sign another.
+-  if (!deviceState(log).active.has(statement.device)) return false
++  if (!deviceState(log).active.has(statement.device) && !deviceState(log).removed.has(statement.device))
++    return false
+   const signature = base32DecodeExact(statement.sig)
+   return (
+     signature.ok &&

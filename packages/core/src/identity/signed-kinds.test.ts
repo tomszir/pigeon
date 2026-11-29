@@ -15,6 +15,7 @@ import { sealEnvelope } from '../messages/envelope.ts'
 import { sealInviteCard } from '../pairing/mailed-invite.ts'
 import { signRekey } from '../pairing/rekey.ts'
 import { signEntry } from '../shared-log/entry.ts'
+import { signLighthouses } from '../spaces/lighthouses.ts'
 import { openSpace, signSpaceTomb } from '../spaces/space.ts'
 import { fakeCrypto, fakeSealCrypto, fakeSigner } from '../testing/testing.ts'
 import type { Signer } from './crypto.ts'
@@ -112,6 +113,8 @@ describe('what Pigeon signs', () => {
     as('space-tomb')
     const inc = base32Encode(new Uint8Array(16).fill(3))
     await signSpaceTomb(rook, opened.value.space, { member: phone, inc, by: phone, upto: {} }, 4)
+    as('lighthouses')
+    await signLighthouses(rook, rook.id, [], 5)
 
     expect([...shapes.keys()].sort()).toEqual(
       [
@@ -128,6 +131,7 @@ describe('what Pigeon signs', () => {
         'your-data-entry',
         'space-entry',
         'space-tomb',
+        'lighthouses',
       ].sort(),
     )
     const unmarked = [...shapes].filter(([, shape]) => marker(shape) === undefined)

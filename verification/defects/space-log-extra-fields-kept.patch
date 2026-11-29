@@ -1,0 +1,25 @@
+defect: a device log in `mail:space` is kept with the extra fields a relay added, so one log has many spellings
+test: packages/core src/spaces/space-mail.test.ts
+expect: keeps device logs and sealing keys in their own fields only
+
+diff --git a/packages/core/src/spaces/space-mail.ts b/packages/core/src/spaces/space-mail.ts
+index 1fc4435..383f80b 100644
+--- a/packages/core/src/spaces/space-mail.ts
++++ b/packages/core/src/spaces/space-mail.ts
+@@ -663,7 +663,7 @@ export function readSpaceMailBody(value: unknown): SpaceParts | undefined {
+     summary,
+     chain,
+     tombs,
+-    logs: logs.map(plainDeviceLog),
++    logs,
+     books,
+     ...(secret === undefined ? {} : { secret }),
+   }
+@@ -764,7 +764,6 @@ export async function mergeSpaceLogInto(
+   wanted: ReadonlySet<PeerId>,
+ ): Promise<boolean> {
+   if (!wanted.has(log.identity)) return false
+-  log = plainDeviceLog(log)
+   const kept = logs.get(log.identity)
+   if (kept === undefined) {
+     if (logs.size >= MAX_SPACE_LOGS || isTailLog(log) || !(await verifyDeviceLog(crypto, log)))

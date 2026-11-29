@@ -53,6 +53,8 @@ const LIMITS: Limits = {
   blobsPerTagPerDay: MANY,
   pushAddsPerDay: PUSH_TRACE_LIMITS.addsPerDay,
   pushAddsPerDayPer48: MANY,
+  pushTagsPerDay: PUSH_TRACE_LIMITS.tagsPerDay,
+  pushTagsPerDayPer48: MANY,
   maxPushTags: PUSH_TRACE_LIMITS.maxTags,
   pushesPerDay: PUSH_TRACE_LIMITS.pushesPerDay,
 }

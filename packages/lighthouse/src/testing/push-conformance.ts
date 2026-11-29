@@ -29,7 +29,12 @@ export interface PushSubject {
 }
 
 /** Limits small enough that traces of a few dozen events reach them. */
-export const PUSH_TRACE_LIMITS: PushLimits = { addsPerDay: 8, maxTags: 7, pushesPerDay: 6 }
+export const PUSH_TRACE_LIMITS: PushLimits = {
+  addsPerDay: 8,
+  tagsPerDay: 12,
+  maxTags: 7,
+  pushesPerDay: 6,
+}
 
 export const PUSH_ENDPOINTS: readonly string[] = ['e1', 'e2', 'e3']
 export const PUSH_DROPS: readonly string[] = ['d1', 'd2', 'd3', 'd4']

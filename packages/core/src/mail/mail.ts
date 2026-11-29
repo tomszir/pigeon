@@ -40,6 +40,8 @@ export type MailKind =
   | 'rekey'
   /** Your shared log, between your own devices: sealed to your other active devices. */
   | 'sync'
+  /** A group's state between its member devices (ADR-0067): only ever `v: 2`. */
+  | 'space'
   /**
    * A put's bell (ADR-0068), relayed by a Lighthouse as a push for a device's service worker,
    * never stored. Always HPKE: see bell.ts.
@@ -56,8 +58,14 @@ const KINDS: ReadonlySet<string> = new Set<MailKind>([
   'link',
   'rekey',
   'sync',
+  'space',
   'bell',
 ])
+/**
+ * Kinds sealed only as `v: 2`, whose commitment names the kind: anything else holding one is
+ * refused. Every device that can be a group member opens HPKE.
+ */
+const HPKE_ONLY: ReadonlySet<MailKind> = new Set<MailKind>(['space'])
 
 /** A device's sealing key, bound to it by its own signature. */
 export interface SealingKey {
@@ -216,7 +224,12 @@ const letterPart = (letter: Letter): Json => ({
   body: letter.body,
 })
 
-export type SealError = 'too-big' | 'no-devices' | 'too-many-devices'
+export type SealError =
+  | 'too-big'
+  | 'no-devices'
+  | 'too-many-devices'
+  /** A kind sealed only with HPKE, to a device whose key doesn't say it opens HPKE. */
+  | 'no-hpke'
 
 /**
  * The wrap key for one device: bound to the fresh key and to the device's key as well as the
@@ -280,6 +293,7 @@ export async function sealMail(
     else skipped.push(device.device)
   }
   const hpke = devices.every((device) => device.hpke !== undefined)
+  if (!hpke && HPKE_ONLY.has(signed.kind)) return err('no-hpke')
   // Every device checks this, so a sender can't hand different devices different letters.
   const commit = await seal.hkdf(contentKey, hpke ? commitInfo(signed.kind) : COMMIT_INFO, 32)
   for (const { device, peer } of usable) {
@@ -488,8 +502,10 @@ export async function openSealed(
       return err('malformed')
     }
     if (!(await crypto.verify(letter.from, signature.value, signed))) return err('bad-signature')
-    // Committed as one kind, signed as another: not something an honest sender makes.
+    // Committed as one kind, signed as another: not something an honest sender makes. Nor is a
+    // kind sealed only with HPKE in a `v: 1` blob, whose commitment names no kind.
     if (kind !== undefined && kind !== fieldsOnly.kind) return err('malformed')
+    if (version === 1 && HPKE_ONLY.has(fieldsOnly.kind)) return err('malformed')
     return ok({ letter: fieldsOnly, drop: plain.subarray(32) })
   }
   return err('not-for-this-device')
