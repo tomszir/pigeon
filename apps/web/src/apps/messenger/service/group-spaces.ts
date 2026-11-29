@@ -574,6 +574,53 @@ export async function createGroupSpaces(deps: GroupDeps) {
     return out
   }
 
+  /**
+   * Each `gen` of `group` this device fetches, in three ranks (ADR-0067, Replacing a group's
+   * secret): the newest it holds and its member's sealing `gen` (this device counted at its
+   * newest), then the floor `gen` a sender who never heard from this device still uses, then the
+   * rest, newest first. A `gen` below the sealing one goes once 30 days pass after its successor.
+   */
+  function gensByRank(group: Group): [GroupSource[], GroupSource[], GroupSource[]] {
+    const gens = [...group.held.secrets.keys()].sort((a, b) => b - a)
+    const newest = gens[0]
+    const known = knownGens(group)
+    if (newest !== undefined) known.set(signer.id, newest)
+    const own = sealingGen(group.view, group.held, self, known)
+    const floor = sealingGen(group.view, group.held, self, new Map())
+    const ranks: [GroupSource[], GroupSource[], GroupSource[]] = [[], [], []]
+    for (const [index, gen] of gens.entries()) {
+      const next = gens[index - 1]
+      const after = next === undefined ? undefined : group.takenAt.get(next)
+      const recent = after === undefined || deps.now() - after < OLD_GEN_MS
+      if (gen < own && gen !== newest && !recent) continue
+      const secret = group.held.secrets.get(gen) as Uint8Array
+      const rank = gen === newest || gen === own ? 0 : gen === floor ? 1 : 2
+      ranks[rank].push({ space: group.id, gen, secret: base32Encode(secret) })
+    }
+    return ranks
+  }
+
+  /**
+   * The `gen`s of each group `pick` takes: every group's first rank, then every group's second,
+   * then the rest a group at a time in turn, so no older `gen` comes before any group's current
+   * one.
+   */
+  function rankedSources(pick: (group: Group) => boolean): GroupSource[] {
+    const ranked = [...groups.values()].filter(pick).map(gensByRank)
+    const rest = ranked.map(([, , older]) => older)
+    const turns: GroupSource[] = []
+    for (let turn = 0; rest.some((older) => turn < older.length); turn += 1)
+      for (const older of rest) {
+        const source = older[turn]
+        if (source !== undefined) turns.push(source)
+      }
+    return [
+      ...ranked.flatMap(([first]) => first),
+      ...ranked.flatMap(([, floor]) => floor),
+      ...turns,
+    ]
+  }
+
   /** Per device of `member`, the highest chat `seq` of theirs this device holds. */
   function uptoOf(group: Group, member: PeerId): Record<PeerId, number> {
     const log = group.held.logs.get(member)
@@ -1489,32 +1536,15 @@ export async function createGroupSpaces(deps: GroupDeps) {
       }),
 
     // Mail.
+    /** The space tags to fetch `mail:space` and letters under: every live group's, by rank. */
+    sources: (): readonly GroupSource[] => rankedSources(isLive),
     /**
-     * The space tags to fetch `mail:space` and letters under. Each group's own sealing `gen`
-     * comes first, the one members mail you under (ADR-0067), so a push registration's 512 tags
-     * (ADR-0068) name it for every group before any group's other `gen`s.
+     * The space tags a bell can come under (ADR-0068): each live, open group's, by rank, so a
+     * push registration's 512 tags name every group's current `gen` before any older one. A
+     * closed or waiting group's letters don't ring.
      */
-    sources(): readonly GroupSource[] {
-      const first: GroupSource[] = []
-      const rest: GroupSource[] = []
-      for (const group of groups.values()) {
-        if (!isLive(group)) continue
-        const own = sealingGen(group.view, group.held, self, knownGens(group))
-        const gens = [...group.held.secrets.keys()].sort((a, b) => a - b)
-        const newest = gens.at(-1)
-        for (const [index, gen] of gens.entries()) {
-          const next = gens[index + 1]
-          const after = next === undefined ? undefined : group.takenAt.get(next)
-          const recent = after === undefined || deps.now() - after < OLD_GEN_MS
-          if (gen >= own || gen === newest || recent) {
-            const secret = group.held.secrets.get(gen) as Uint8Array
-            const source = { space: group.id, gen, secret: base32Encode(secret) }
-            ;(gen === own ? first : rest).push(source)
-          }
-        }
-      }
-      return [...first, ...rest]
-    },
+    ringingSources: (): readonly GroupSource[] =>
+      rankedSources((group) => isLive(group) && group.view.status === 'open'),
     /**
      * Each group whose letters ring, for the worker's table (ADR-0068, #314): live and open, by
      * its chat key (a bell's `space`), with its name and every device a member's letter can come

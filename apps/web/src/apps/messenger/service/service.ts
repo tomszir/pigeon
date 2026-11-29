@@ -507,12 +507,19 @@ export async function createMessenger(deps: MessengerDeps) {
 
   /** The table last written, as JSON: one unchanged isn't written again. */
   let writtenTable: string | undefined
+  /** One table write at a time, so a write still under way can't land after push turned off. */
+  let tableQueue: Promise<unknown> = Promise.resolve()
   /**
    * The worker's table (push-table.ts): each friend's chat, the name shown and their devices,
    * and each group's (#314) with who each of its devices writes as, rewritten as they change.
    * None while push is off.
    */
-  async function writePushTable(): Promise<void> {
+  function writePushTable(): Promise<void> {
+    const next = tableQueue.then(writeTableNow, writeTableNow)
+    tableQueue = next.catch(() => undefined)
+    return next
+  }
+  async function writeTableNow(): Promise<void> {
     if (push === undefined || closed) return
     const state = push.state()
     if (state.phase === 'off') {
@@ -543,8 +550,8 @@ export async function createMessenger(deps: MessengerDeps) {
 
   /**
    * The sources a bell can come under now (ADR-0068, Registration): each friend's pair secrets,
-   * each live group's space secrets (its own sealing `gen` first), and the invite links'. The
-   * look fetches these and more, but only these ring.
+   * each open group's space secrets (every group's current `gen`s first), and the invite links'.
+   * The look fetches these and more, but only these ring.
    */
   function ringingSources(): Source[] {
     const out: Source[] = []
@@ -554,12 +561,15 @@ export async function createMessenger(deps: MessengerDeps) {
       for (const secret of fetchSecrets(kept))
         out.push({ sender: view.id, secret, kinds: ['letter'] })
     }
-    for (const source of groupsReady?.sources() ?? [])
+    for (const source of groupsReady?.ringingSources() ?? [])
       out.push({ sender: undefined, secret: source.secret, kinds: ['letter'] })
     return [...out, ...(inviteLinks?.sources() ?? [])]
   }
 
-  /** What push registers now: worked out when it registers, so a group taken in a look counts. */
+  /**
+   * What push registers now: worked out inside push's queue when it registers, so a group taken
+   * in a look counts and a run that waited can't register an older snapshot.
+   */
   async function ringingNow(): Promise<Ringing> {
     if (mailbox === undefined) return { key: '', prints: [] }
     const sources = ringingSources()
@@ -574,9 +584,10 @@ export async function createMessenger(deps: MessengerDeps) {
   let pushChangePending = false
   /**
    * A group changed (a join, leave, close, `rekey`, member or device list, or name): the worker's
-   * table is rewritten, and when the tags that ring moved, push registers them at once, at the
+   * table is rewritten, and when the sources that ring moved, push registers them at once, at the
    * Lighthouses the last look read to the end, rather than at the next look. Changes that come
-   * together are taken once.
+   * together are taken once. Only the digest is worked out first, so a change that moves no
+   * source (typing, presence) signs no tags.
    */
   function groupsChangedForPush() {
     if (push === undefined || pushChangePending) return
@@ -586,10 +597,10 @@ export async function createMessenger(deps: MessengerDeps) {
         pushChangePending = false
         if (closed || push.state().phase === 'off') return
         await writePushTable()
-        if (lastReadToEnd.length === 0) return
-        const ringing = await ringingNow()
-        if (ringing.key === push.state().sources) return
-        await push.looked(lastReadToEnd, async () => ringing)
+        if (lastReadToEnd.length === 0 || mailbox === undefined) return
+        const key = await mailbox.ringingKey(ringingSources())
+        if (key === push.state().sources) return
+        await push.looked(lastReadToEnd, ringingNow)
       })
       .catch(() => undefined)
   }
