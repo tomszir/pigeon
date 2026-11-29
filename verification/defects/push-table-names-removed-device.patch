@@ -1,0 +1,22 @@
+defect: the worker's table lists every device ever on a group member's log, so a removed device, or one another member claims, rings named
+test: apps/web src/apps/messenger/service/group-spaces.claims.test.ts
+expect: lists only active devices, each named for its first valid claimant
+
+diff --git i/apps/web/src/apps/messenger/service/group-spaces.ts w/apps/web/src/apps/messenger/service/group-spaces.ts
+index c5e66a7..ad82a58 100644
+--- i/apps/web/src/apps/messenger/service/group-spaces.ts
++++ w/apps/web/src/apps/messenger/service/group-spaces.ts
+@@ -1532,9 +1532,10 @@ export async function createGroupSpaces(deps: GroupDeps) {
+       for (const group of groups.values()) {
+         if (!isLive(group) || group.view.status !== 'open') continue
+         const writers: Record<PeerId, string> = {}
+-        for (const [member, devices] of groupLetterRecipients(group.view, group.held, me)) {
+-          const name = memberName(group, member)
+-          for (const device of devices) writers[device] = name
++        for (const member of group.view.members.keys()) {
++          const log = group.held.logs.get(member)
++          if (member === self || log === undefined) continue
++          for (const device of everDevices(log)) writers[device] = memberName(group, member)
+         }
+         out.push({
+           id: groupKey(group.id),
