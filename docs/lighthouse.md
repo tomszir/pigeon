@@ -49,7 +49,7 @@ Defaults protect shared/public Lighthouses per IPv4 / IPv6 `/64` (and per IPv6 `
 - **Frames & reads:** `framesPerMinute` (1200; /48: 4800), `readsPerMinute` (600; /48: 2400).
 - **Puts & storage:** `putsPerHour` (2000; /48: 8000), `bytesPerHour` (64 MiB), `blobsPerTagPerDay` (200), `totalPutsPerHour` (200,000), `maxBytes` (1 GiB).
 - **Connections & waits:** `connectionsPerRange` (128), `connectionsPer48` (512), `maxConnections` (10,000), `waitedTagsPerRange` (2048), `waitedTagsPer48` (8192), `maxWaitedTags` (200,000), `idleSeconds` (120).
-- **Push:** `pushAddsPerDay` (32; /48: 128) registrations a day, `maxPushTags` (500,000) tag prints in all subscriptions, `pushesPerDay` (500) per subscription. The default `pushServices` are `*.push.apple.com`, `fcm.googleapis.com`, `*.google.com` (desktop Chrome's subscriptions are at `jmt17.google.com`), `updates.push.services.mozilla.com` and `*.notify.windows.com`.
+- **Push:** `pushAddsPerDay` (32; /48: 128) registrations a day, `pushTagsPerDay` (4096), `pushTagsPerDayPer48` (8192) tag prints those registrations name a day, `maxPushTags` (500,000) tag prints in all subscriptions, `pushesPerDay` (500) per subscription. The default `pushServices` are `*.push.apple.com`, `fcm.googleapis.com`, `*.google.com` (desktop Chrome's subscriptions are at `jmt17.google.com`), `updates.push.services.mozilla.com` and `*.notify.windows.com`.
 - **Backpressure:** Drops clients leaving >1 MiB unread (8 MiB/range, 16 MiB `/48`, 64 MiB global).
 
 ## Running locally, in Docker, or with Tailscale Funnel

@@ -102,8 +102,8 @@ export function createPushRelay(
     readonly crypto: Crypto
     readonly limits: Limits
     readonly now: () => number
-    /** Counts one registration from `range`; false when it's over its limit. */
-    readonly allowAdd: (range: string, now: number) => boolean
+    /** Counts one registration from `range` naming `tags` prints; false when over a limit. */
+    readonly allowAdd: (range: string, tags: number, now: number) => boolean
   },
 ): PushRelay {
   const { store, platform, limits, now } = options
@@ -188,7 +188,8 @@ export function createPushRelay(
     async add(request, range, at) {
       const { endpoint, keys, vapid } = request
       if (!pushEndpointAllowed(endpoint, options.services)) return error('malformed')
-      if (!options.allowAdd(range, at)) return error('limit')
+      const tags = [...new Set(request.tags)]
+      if (!options.allowAdd(range, tags.length, at)) return error('limit')
       const key = bytes(vapid.key)
       const tokens = await checkTokens(
         vapid.tokens,
@@ -206,7 +207,6 @@ export function createPushRelay(
       if (held !== undefined && held.drop !== request.drop) return error('taken')
       const other = await store.byDrop(request.drop, at)
       if (other !== undefined && other.endpoint !== endpoint) return error('taken')
-      const tags = [...new Set(request.tags)]
       const others = (await store.tags(at)) - (held?.tags.length ?? 0)
       if (others + tags.length > limits.maxPushTags) return error('limit')
       const last = tokens.at(-1)?.exp ?? 0

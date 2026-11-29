@@ -194,7 +194,7 @@ export function createLighthouse(options: LighthouseOptions): Lighthouse {
           crypto,
           limits,
           now,
-          allowAdd: (range, at) => counter.allowPushAdd(range, at),
+          allowAdd: (range, tags, at) => counter.allowPushAdd(range, tags, at),
         })
   /** Puts between storing a blob and knowing its seq, and the seqs whose wakes are being sent. */
   let storing = 0

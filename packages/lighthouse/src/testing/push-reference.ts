@@ -9,6 +9,8 @@
 export interface PushLimits {
   /** Registrations the trace's one address range may make in a day. */
   readonly addsPerDay: number
+  /** Tag prints the trace's one address range's registrations may name in a day, together. */
+  readonly tagsPerDay: number
   /** Tag prints in all live subscriptions together. */
   readonly maxTags: number
   /** Pushes one subscription may be sent in a day. */
@@ -74,7 +76,8 @@ export interface PushState {
   /** What the Lighthouse keeps in memory between pushes. */
   readonly spacing: Readonly<Record<string, Spaced>>
   readonly blobs: readonly string[]
-  readonly adds: { readonly day: number; readonly count: number }
+  /** Registrations counted today, and the tag prints they named. */
+  readonly adds: { readonly day: number; readonly count: number; readonly tags: number }
   readonly pushed: { readonly day: number; readonly counts: Readonly<Record<string, number>> }
   readonly answers: Readonly<Record<string, Answer>>
 }
@@ -84,7 +87,7 @@ export const emptyPushState = (): PushState => ({
   subs: {},
   spacing: {},
   blobs: [],
-  adds: { day: 0, count: 0 },
+  adds: { day: 0, count: 0, tags: 0 },
   pushed: { day: 0, counts: {} },
   answers: {},
 })
@@ -171,15 +174,16 @@ export function pushStep(
       }
     } else {
       const { endpoint } = request
-      if (adds.day !== day()) adds = { day: day(), count: 0 }
+      if (adds.day !== day()) adds = { day: day(), count: 0, tags: 0 }
       const held = live(endpoint)
       const other = Object.keys(subs).find((e) => e !== endpoint && live(e)?.drop === request.drop)
       const tags = [...new Set(request.tags)]
       const inAll = Object.keys(subs).reduce((sum, e) => sum + (live(e)?.tags.length ?? 0), 0)
       if (endpoint === 'bad') reply(req, { type: 'error', error: 'malformed' })
-      else if (adds.count >= limits.addsPerDay) reply(req, { type: 'error', error: 'limit' })
+      else if (adds.count >= limits.addsPerDay || adds.tags + tags.length > limits.tagsPerDay)
+        reply(req, { type: 'error', error: 'limit' })
       else {
-        adds = { ...adds, count: adds.count + 1 }
+        adds = { ...adds, count: adds.count + 1, tags: adds.tags + tags.length }
         if ((held !== undefined && held.drop !== request.drop) || other !== undefined)
           reply(req, { type: 'error', error: 'taken' })
         else if (inAll - (held?.tags.length ?? 0) + tags.length > limits.maxTags)
