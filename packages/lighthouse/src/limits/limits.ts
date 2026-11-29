@@ -63,6 +63,10 @@ export interface Limits {
   readonly pushAddsPerDay: number
   /** Push registrations an IPv6 /48 may make in a day. */
   readonly pushAddsPerDayPer48: number
+  /** Tag prints an address range's push registrations may name in a day, all together. */
+  readonly pushTagsPerDay: number
+  /** Tag prints an IPv6 /48's push registrations may name in a day, all together. */
+  readonly pushTagsPerDayPer48: number
   /** Tag prints in all live push subscriptions together: what bounds the table. */
   readonly maxPushTags: number
   /** Pushes one subscription may be sent in a UTC day. */
@@ -100,6 +104,10 @@ export const DEFAULT_LIMITS: Limits = {
   // a household or a carrier address behind one range has room for dozens.
   pushAddsPerDay: 32,
   pushAddsPerDayPer48: 128,
+  // Eight registrations of the most tags one may name (MAX_PUSH_TAGS), and sixteen per /48: one
+  // range can't take maxPushTags for itself in a day with a few full registrations.
+  pushTagsPerDay: 4096,
+  pushTagsPerDayPer48: 8192,
   // About a thousand subscriptions of 512 tags, or several thousand of the usual hundred or so.
   maxPushTags: 500_000,
   pushesPerDay: 500,
@@ -191,8 +199,11 @@ export interface LimitCounter {
   refundPut(range: string, tag: string, bytes: number, now: number): void
   /** Counts a hello, list, get or drop by this range; false when it's over its limit. */
   allowRead(range: string, now: number): boolean
-  /** Counts a push registration by this range; false when it's over its limit. */
-  allowPushAdd(range: string, now: number): boolean
+  /**
+   * Counts a push registration by this range naming `tags` distinct tag prints; false, counting
+   * nothing, when it would pass a registration or tag print limit for the range or its /48.
+   */
+  allowPushAdd(range: string, tags: number, now: number): boolean
 }
 
 type Counts = Map<string | number, number>
@@ -259,7 +270,7 @@ export function createLimitCounter(limits: Limits): LimitCounter {
     counts.has(key) || counts.size < cap
 
   /**
-   * One count a window (a minute, or a day for push registrations) per range, and per /48 for IPv6. The /48 is checked first, so one past
+   * One count a minute per range, and per /48 for IPv6. The /48 is checked first, so one past
    * its limit adds none of its /64s to what's tracked: a single /48 can't fill maxRanges with
    * fresh /64s and lock everyone else out.
    */
@@ -280,10 +291,47 @@ export function createLimitCounter(limits: Limits): LimitCounter {
     }
   }
 
+  const pushAdds = windowed(DAY)
+  const pushAddsWide = windowed(DAY)
+  const pushTags = windowed(DAY)
+  const pushTagsWide = windowed(DAY)
+
   return {
     allowFrame: perWindow(MINUTE, limits.framesPerMinute, limits.framesPerMinutePer48),
     allowRead: perWindow(MINUTE, limits.readsPerMinute, limits.readsPerMinutePer48),
-    allowPushAdd: perWindow(DAY, limits.pushAddsPerDay, limits.pushAddsPerDayPer48),
+    allowPushAdd(range, tags, now) {
+      const adds = pushAdds.at(now)
+      const addsWide = pushAddsWide.at(now)
+      const prints = pushTags.at(now)
+      const printsWide = pushTagsWide.at(now)
+      // Like perWindow, the /48 is checked first so one past its limit tracks no fresh /64s.
+      const wideKey = wideRange(range)
+      if (wideKey !== undefined) {
+        const added = addsWide.get(wideKey) ?? 0
+        const named = printsWide.get(wideKey) ?? 0
+        if (
+          !room(addsWide, wideKey) ||
+          added >= limits.pushAddsPerDayPer48 ||
+          named + tags > limits.pushTagsPerDayPer48
+        )
+          return false
+      }
+      const added = adds.get(range) ?? 0
+      const named = prints.get(range) ?? 0
+      if (
+        !room(adds, range) ||
+        added >= limits.pushAddsPerDay ||
+        named + tags > limits.pushTagsPerDay
+      )
+        return false
+      adds.set(range, added + 1)
+      prints.set(range, named + tags)
+      if (wideKey !== undefined) {
+        addsWide.set(wideKey, (addsWide.get(wideKey) ?? 0) + 1)
+        printsWide.set(wideKey, (printsWide.get(wideKey) ?? 0) + tags)
+      }
+      return true
+    },
     allowPut(range, tag, size, now) {
       const hour = Math.floor(now / HOUR)
       if (total.hour !== hour) total = { hour, count: 0 }

@@ -26,6 +26,7 @@ describe('address ranges', () => {
 
 const limits = (extra: Partial<Limits>): Limits => ({ ...DEFAULT_LIMITS, ...extra })
 const HOUR = 60 * 60 * 1000
+const DAY = 24 * HOUR
 
 describe('the limit counter', () => {
   it('stops a range after its puts for the hour, then lets it go on', () => {
@@ -96,6 +97,36 @@ describe('the limit counter', () => {
     expect(counter.allowRead('2001:db8:2:1::/64', 0)).toBe(true)
     expect(counter.allowRead('203.0.113.7', 0)).toBe(true)
     expect(counter.allowRead('2001:db8:1:3::/64', 60_000)).toBe(true)
+  })
+
+  it('caps push registrations a day per range and per IPv6 /48', () => {
+    const counter = createLimitCounter(limits({ pushAddsPerDay: 2, pushAddsPerDayPer48: 3 }))
+    expect(counter.allowPushAdd('a', 1, 0)).toBe(true)
+    expect(counter.allowPushAdd('a', 1, 1)).toBe(true)
+    expect(counter.allowPushAdd('a', 1, 2)).toBe(false)
+    expect(counter.allowPushAdd('a', 1, DAY)).toBe(true)
+    expect(counter.allowPushAdd('2001:db8:1:1::/64', 1, 0)).toBe(true)
+    expect(counter.allowPushAdd('2001:db8:1:1::/64', 1, 0)).toBe(true)
+    expect(counter.allowPushAdd('2001:db8:1:2::/64', 1, 0)).toBe(true)
+    expect(counter.allowPushAdd('2001:db8:1:3::/64', 1, 0)).toBe(false)
+  })
+
+  it('caps the tag prints push registrations name a day, counting none it refuses', () => {
+    const counter = createLimitCounter(
+      limits({ pushTagsPerDay: 10, pushTagsPerDayPer48: 15, pushAddsPerDay: 4 }),
+    )
+    expect(counter.allowPushAdd('a', 6, 0)).toBe(true)
+    // Past the range's prints: refused, and neither its registration nor its prints count.
+    expect(counter.allowPushAdd('a', 5, 1)).toBe(false)
+    expect(counter.allowPushAdd('a', 4, 2)).toBe(true)
+    expect(counter.allowPushAdd('a', 1, 3)).toBe(false)
+    expect(counter.allowPushAdd('a', 10, DAY)).toBe(true)
+    // A /48 runs out of prints across its /64s, each under its own.
+    expect(counter.allowPushAdd('2001:db8:1:1::/64', 8, 0)).toBe(true)
+    expect(counter.allowPushAdd('2001:db8:1:2::/64', 8, 0)).toBe(false)
+    expect(counter.allowPushAdd('2001:db8:1:2::/64', 7, 0)).toBe(true)
+    expect(counter.allowPushAdd('2001:db8:1:3::/64', 1, 0)).toBe(false)
+    expect(counter.allowPushAdd('2001:db8:2:1::/64', 10, 0)).toBe(true)
   })
 
   it('counts every frame per minute, per range and per IPv6 /48', () => {

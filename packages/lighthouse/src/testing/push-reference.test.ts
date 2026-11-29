@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { randomPushTrace } from './push-conformance.ts'
+import { PUSH_TRACE_LIMITS, randomPushTrace } from './push-conformance.ts'
 import { emptyPushState, type PushState, pushStep } from './push-reference.ts'
 
 /** Which parts of the subscription lifecycle 200 traces reach, counted from the reference. */
@@ -13,7 +13,7 @@ function reached(): Record<string, number> {
     const traced = randomPushTrace(seed, 80)
     for (const { event, out } of traced) {
       const before = state
-      state = pushStep(state, event, { addsPerDay: 8, maxTags: 7, pushesPerDay: 6 }).state
+      state = pushStep(state, event, PUSH_TRACE_LIMITS).state
       const live = (s: PushState, e: string) => (s.subs[e]?.until ?? 0) > s.now
       for (const o of out) {
         if (o.kind === 'push') count(event.kind === 'tick' ? 'spaced push sent' : 'push sent')
@@ -22,6 +22,14 @@ function reached(): Record<string, number> {
       }
       if (event.kind === 'frame' && event.request.type === 'add') {
         const e = event.request.endpoint
+        const refused = out.some(
+          (o) => o.kind === 'reply' && o.body.type === 'error' && o.body.error === 'limit',
+        )
+        const today = before.adds.day === Math.floor(before.now / 86_400_000)
+        if (refused && today && before.adds.count < PUSH_TRACE_LIMITS.addsPerDay) {
+          const named = before.adds.tags + new Set(event.request.tags).size
+          if (named > PUSH_TRACE_LIMITS.tagsPerDay) count('refused tag prints')
+        }
         if (live(before, e) && out.some((o) => o.kind === 'reply' && o.body.type === 'pushed'))
           count('replaced')
         else if (out.some((o) => o.kind === 'reply' && o.body.type === 'pushed'))
@@ -70,6 +78,7 @@ describe('the push traces', () => {
       'retried put',
       'refused malformed',
       'refused limit',
+      'refused tag prints',
       'refused taken',
       'refused unknown',
     ])
