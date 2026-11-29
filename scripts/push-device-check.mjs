@@ -19,6 +19,13 @@
 //   5. status: each device's endpoint host is listed (web.push.apple.com, fcm.googleapis.com or
 //      *.google.com, updates.push.services.mozilla.com, *.notify.windows.com).
 //   6. From another device, send a letter with the device's Pigeon closed: a named notification.
+//      Tapping it opens that chat.
+//   6b. Groups (#314): make a group on the other device (Toms) with the closed device's person in
+//      it, and keep that device closed. Open it once, so it takes the group and registers its
+//      tags (status shows the tag count grow), then close it. A group message from Toms shows
+//      "Toms wrote" with the group's name; tapping it opens the group. Remove a member, so the
+//      group's secret is replaced: open and close the device once more, and a message after
+//      still shows named.
 //   7. junk, five times within a day: five "Pigeon: new mail", then "Pigeon turned notifications
 //      off". The browser has unsubscribed, so a sixth junk answers `gone`.
 //

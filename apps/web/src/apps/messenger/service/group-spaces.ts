@@ -1489,9 +1489,14 @@ export async function createGroupSpaces(deps: GroupDeps) {
       }),
 
     // Mail.
-    /** The space tags to fetch `mail:space` under. */
+    /**
+     * The space tags to fetch `mail:space` and letters under. Each group's own sealing `gen`
+     * comes first, the one members mail you under (ADR-0067), so a push registration's 512 tags
+     * (ADR-0068) name it for every group before any group's other `gen`s.
+     */
     sources(): readonly GroupSource[] {
-      const out: GroupSource[] = []
+      const first: GroupSource[] = []
+      const rest: GroupSource[] = []
       for (const group of groups.values()) {
         if (!isLive(group)) continue
         const own = sealingGen(group.view, group.held, self, knownGens(group))
@@ -1503,11 +1508,42 @@ export async function createGroupSpaces(deps: GroupDeps) {
           const recent = after === undefined || deps.now() - after < OLD_GEN_MS
           if (gen >= own || gen === newest || recent) {
             const secret = group.held.secrets.get(gen) as Uint8Array
-            out.push({ space: group.id, gen, secret: base32Encode(secret) })
+            const source = { space: group.id, gen, secret: base32Encode(secret) }
+            ;(gen === own ? first : rest).push(source)
           }
         }
       }
-      return out
+      return [...first, ...rest]
+    },
+    /**
+     * Each group whose letters ring, for the worker's table (ADR-0068, #314): live and open, by
+     * its chat key (a bell's `space`), with its name and every device a member's letter can come
+     * from. Those are the devices active on each other live member's newest log, each its first
+     * claimant's (#309), named for that member: a device a member listed and took off, or one
+     * another member claims too, rings as no one else.
+     */
+    pushSpaces(): readonly {
+      readonly id: string
+      readonly name: string
+      readonly devices: readonly PeerId[]
+      readonly writers: Readonly<Record<PeerId, string>>
+    }[] {
+      const out = []
+      for (const group of groups.values()) {
+        if (!isLive(group) || group.view.status !== 'open') continue
+        const writers: Record<PeerId, string> = {}
+        for (const [member, devices] of groupLetterRecipients(group.view, group.held, me)) {
+          const name = memberName(group, member)
+          for (const device of devices) writers[device] = name
+        }
+        out.push({
+          id: groupKey(group.id),
+          name: group.view.name || 'Group',
+          devices: Object.keys(writers).sort() as PeerId[],
+          writers,
+        })
+      }
+      return out.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
     },
     /**
      * `mail:space` letters fetched, under pair or space tags: device logs first, as one look.

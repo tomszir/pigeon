@@ -2,9 +2,15 @@
 // checks (checkBell, @pigeon/core) against the table the page wrote, and always shows something,
 // since iPhone revokes a subscription that shows nothing and Chrome shows its own text. Five junk
 // pushes in a day and it unsubscribes, says so, and leaves a flag for the page to start afresh.
-// It never opens a letter, never touches Olm state, and moves no cursor.
+// It never opens a letter, never touches Olm state, and moves no cursor. A group's bell (#314)
+// says "<Writer> wrote" with the group's name, and tapping a letter's notice opens its chat.
 import { type BellVerdict, type Crypto, checkBell, type SealCrypto } from '@pigeon/core'
-import { isPushTable, PUSH_KEYS, PUSH_TABLE } from '../apps/messenger/service/push-table.ts'
+import {
+  bellSpaces,
+  isPushTable,
+  PUSH_KEYS,
+  PUSH_TABLE,
+} from '../apps/messenger/service/push-table.ts'
 import { isStoredSealingKey, sealerFor } from '../platform/crypto/seal-crypto.ts'
 import type { Store } from '../platform/storage/storage.ts'
 
@@ -30,6 +36,8 @@ export const NOTICE = {
   off: 'Pigeon turned notifications off',
   offBody: 'Open it to turn them on.',
   wrote: (name: string) => `${name} wrote`,
+  /** A group's bell whose writer the table doesn't name; the group's name goes below. */
+  group: 'New message',
 } as const
 
 export interface Notice {
@@ -37,6 +45,8 @@ export interface Notice {
   readonly body?: string
   /** A space or sender id, so a repeat replaces it. */
   readonly tag: string
+  /** For a letter: the chat Pigeon opens when the notice is tapped, a bell's `space`. */
+  readonly open?: string
   /** Shown without sound: a Pigeon window is on screen, or it repeats one shown. */
   readonly silent: boolean
 }
@@ -68,14 +78,22 @@ const timesOf = (value: unknown): number[] =>
 export function noticeOf(verdict: BellVerdict, silent: boolean): Notice {
   if (verdict.show === 'name')
     return {
-      title: NOTICE.wrote(verdict.name),
+      // A group's: "Toms wrote", with the group's name. A friend's chat is named for them.
+      ...(verdict.writer === undefined
+        ? { title: NOTICE.wrote(verdict.name) }
+        : {
+            title: verdict.writer === '' ? NOTICE.group : NOTICE.wrote(verdict.writer),
+            body: verdict.name,
+          }),
       tag: verdict.tag,
+      open: verdict.tag,
       silent: silent || verdict.repeat,
     }
   if (verdict.show === 'plain')
     return {
       title: verdict.why === 'invite' ? NOTICE.invite : NOTICE.plain,
       tag: verdict.tag,
+      ...(verdict.why === 'invite' ? {} : { open: verdict.tag }),
       silent: silent || verdict.repeat,
     }
   return { title: NOTICE.plain, tag: 'pigeon', silent }
@@ -109,7 +127,7 @@ export async function handlePush(
     {
       to: table.to,
       now,
-      spaces: new Map(table.spaces.map((space) => [space.id, space])),
+      spaces: bellSpaces(table),
       names: table.names,
       shown: (key) => Object.hasOwn(shown, key),
     },

@@ -141,7 +141,7 @@ import type {
   Note,
   OpenedInvite,
 } from './messenger.ts'
-import { createPush, type Push } from './push.ts'
+import { createPush, type Push, type Ringing } from './push.ts'
 import { PUSH_TABLE, type PushTable } from './push-table.ts'
 import { createRecipients, groupOfLetter } from './recipients.ts'
 import {
@@ -505,14 +505,18 @@ export async function createMessenger(deps: MessengerDeps) {
           onChange: () => void writePushTable().catch(() => undefined),
         })
 
+  /** The table last written, as JSON: one unchanged isn't written again. */
+  let writtenTable: string | undefined
   /**
    * The worker's table (push-table.ts): each friend's chat, the name shown and their devices,
-   * rewritten as they change. None while push is off.
+   * and each group's (#314) with who each of its devices writes as, rewritten as they change.
+   * None while push is off.
    */
   async function writePushTable(): Promise<void> {
     if (push === undefined || closed) return
     const state = push.state()
     if (state.phase === 'off') {
+      writtenTable = undefined
       await store.delete(PUSH_TABLE)
       return
     }
@@ -520,11 +524,74 @@ export async function createMessenger(deps: MessengerDeps) {
       v: 1,
       to: self,
       names: state.names,
-      spaces: friendList()
-        .filter((view) => view.removedYouAt === undefined)
-        .map((view) => ({ id: view.log.id, name: view.name, devices: [...theirDevices(view.id)] })),
+      spaces: [
+        ...friendList()
+          .filter((view) => view.removedYouAt === undefined)
+          .map((view) => ({
+            id: view.log.id,
+            name: view.name,
+            devices: [...theirDevices(view.id)],
+          })),
+        ...(groupsReady?.pushSpaces() ?? []),
+      ],
     }
+    const json = JSON.stringify(table)
+    if (json === writtenTable) return
     await store.set(PUSH_TABLE, table)
+    writtenTable = json
+  }
+
+  /**
+   * The sources a bell can come under now (ADR-0068, Registration): each friend's pair secrets,
+   * each live group's space secrets (its own sealing `gen` first), and the invite links'. The
+   * look fetches these and more, but only these ring.
+   */
+  function ringingSources(): Source[] {
+    const out: Source[] = []
+    for (const view of friendList()) {
+      const kept = secretState(view)
+      if (kept === undefined || view.removedYouAt !== undefined) continue
+      for (const secret of fetchSecrets(kept))
+        out.push({ sender: view.id, secret, kinds: ['letter'] })
+    }
+    for (const source of groupsReady?.sources() ?? [])
+      out.push({ sender: undefined, secret: source.secret, kinds: ['letter'] })
+    return [...out, ...(inviteLinks?.sources() ?? [])]
+  }
+
+  /** What push registers now: worked out when it registers, so a group taken in a look counts. */
+  async function ringingNow(): Promise<Ringing> {
+    if (mailbox === undefined) return { key: '', prints: [] }
+    const sources = ringingSources()
+    return {
+      key: await mailbox.ringingKey(sources),
+      prints: await mailbox.tagsAhead(sources, clock.now()),
+    }
+  }
+
+  /** The Lighthouses the last look read to the end: a group's change registers there. */
+  let lastReadToEnd: readonly LighthouseAddress[] = []
+  let pushChangePending = false
+  /**
+   * A group changed (a join, leave, close, `rekey`, member or device list, or name): the worker's
+   * table is rewritten, and when the tags that ring moved, push registers them at once, at the
+   * Lighthouses the last look read to the end, rather than at the next look. Changes that come
+   * together are taken once.
+   */
+  function groupsChangedForPush() {
+    if (push === undefined || pushChangePending) return
+    pushChangePending = true
+    void Promise.resolve()
+      .then(async () => {
+        pushChangePending = false
+        if (closed || push.state().phase === 'off') return
+        await writePushTable()
+        if (lastReadToEnd.length === 0) return
+        const ringing = await ringingNow()
+        if (ringing.key === push.state().sources) return
+        await push.looked(lastReadToEnd, async () => ringing)
+      })
+      .catch(() => undefined)
   }
 
   /** Invite links through Lighthouses, once friends are loaded. */
@@ -767,16 +834,13 @@ export async function createMessenger(deps: MessengerDeps) {
     const heard = await mailWaits.look((count) =>
       mailbox.fetch(lighthouses(), all, count.take(takeLetter), lookAt, count.answered),
     )
-    // Registered or renewed where this look read to the end, and the worker's table rewritten.
+    // Registered or renewed where this look read to the end, and the worker's table rewritten:
+    // a group this look took (joined while closed) is named and its tags registered now.
     if (push !== undefined) {
       const complete = readToEnd
+      lastReadToEnd = complete
       void writePushTable().catch(() => undefined)
-      void push
-        .looked(complete, async () => ({
-          key: await mailbox.ringingKey(all),
-          prints: await mailbox.tagsAhead(all, clock.now()),
-        }))
-        .catch(() => undefined)
+      void push.looked(complete, ringingNow).catch(() => undefined)
     }
     // Old secrets with no replacement under way yet, now that any proposal waiting for this
     // device has been taken.
@@ -890,6 +954,7 @@ export async function createMessenger(deps: MessengerDeps) {
     takeOwnLog: (log) => takeOwnLog(log),
     onChange: () => {
       setGroupsVersion((n) => n + 1)
+      groupsChangedForPush()
       // A group new here: your other devices are told, so those that lack it get its card.
       const held = groups.holds().length
       if (heldGroups >= 0 && held > heldGroups) sharedLog.holdsChanged()
@@ -3250,6 +3315,8 @@ export async function createMessenger(deps: MessengerDeps) {
       return groupLetters.delivery(id, entry, others)
     },
     markGroupRead: (id: string) => {
+      // The group is open: its notifications have done their job.
+      void deps.push?.device.closeNotifications(groupKey(id))
       void groups.markRead(id).catch(() => undefined)
     },
     dismissGroupNotice: (id: string) => groups.dismiss(id),

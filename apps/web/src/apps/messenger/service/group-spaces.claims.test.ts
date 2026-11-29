@@ -196,6 +196,51 @@ describe('who a group device belongs to', () => {
   })
 })
 
+describe('a group in the worker’s table (#314)', () => {
+  it('lists only active devices, each named for its first valid claimant', async () => {
+    const mal = fakeSigner('mal')
+    const vic = fakeSigner('vic')
+    const phone = fakeSigner('vic phone')
+    const laptop = fakeSigner('vic old laptop')
+    const vicLog = await withDevices(vic, [
+      { kind: 'add', device: phone.id, at: NOON },
+      { kind: 'add', device: laptop.id, at: NOON },
+      { kind: 'remove', device: laptop.id, at: NOON + 1 },
+    ])
+    // Mal, added first, lists Vic's phone and Vic's own key, then takes the phone off, dated 0.
+    const malLog = await withDevices(mal, [
+      { kind: 'add', device: phone.id, at: NOON },
+      { kind: 'add', device: vic.id, at: NOON },
+      { kind: 'remove', device: phone.id, at: 0 },
+    ])
+    const { engine, id } = await ownerWith([malLog, vicLog])
+    const [space, ...others] = engine.pushSpaces()
+    expect(others).toEqual([])
+    expect(space?.id).toBe(`space:${id}`)
+    expect(space?.name).toBe('Book Club')
+    // Vic's removed laptop rings as no one, and Mal's claims name nothing of Vic's.
+    expect(space?.writers).toEqual({ [phone.id]: 'Vic', [vic.id]: 'Vic', [mal.id]: 'Mal' })
+    expect(space?.devices).toEqual([phone.id, vic.id, mal.id].sort())
+    expect(space?.devices).not.toContain(laptop.id)
+  })
+
+  it('names every group’s own sealing gen before any group’s other gens', async () => {
+    const mal = fakeSigner('mal')
+    const { engine, id } = await ownerWith([await withDevices(mal, [])])
+    const second = await engine.create('Chess', [mal.id])
+    if (!second.ok) throw new Error(second.error)
+    expect(await engine.rekey(id)).toBe(true)
+    expect(await engine.rekey(second.value)).toBe(true)
+    // The owner's other devices aren't known to hold gen 1 yet: its sealing gen is still 0.
+    expect(engine.sources().map((source) => [source.space, source.gen])).toEqual([
+      [id, 0],
+      [second.value, 0],
+      [id, 1],
+      [second.value, 1],
+    ])
+  })
+})
+
 describe('a queued group letter, sealed again', () => {
   it('goes to no device taken off a list since, nor to a member out since', async () => {
     const vic = fakeSigner('vic')

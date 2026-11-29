@@ -14,6 +14,7 @@ import {
   createNotifications,
   NotificationFlyout,
 } from '../apps/messenger/notifications/notifications.tsx'
+import { groupIdOf } from '../apps/messenger/service/group-spaces.ts'
 import type { FriendView, MessengerEvents } from '../apps/messenger/service/messenger.ts'
 import { Today } from '../apps/messenger/today/today.tsx'
 import { Network } from '../apps/network/network/network.tsx'
@@ -31,6 +32,7 @@ import { createLaunchers } from './launchers.ts'
 import { createMessageBalloons, remindAboutRecoveryKey } from './message-balloons.ts'
 import type { MessengerHost } from './messenger-host.ts'
 import { createMessengerWindows } from './messenger-windows.tsx'
+import { listenForChats, takeChatFromAddress } from './notice-chat.ts'
 import { OFFICIAL_LIGHTHOUSES } from './official-lighthouses.ts'
 
 /** What turning push on tells, and to whom (ADR-0068, What each party learns). */
@@ -200,12 +202,28 @@ export function createPrograms(
     openMessenger,
     openConversation,
     openFriendConversation,
+    openGroup,
     openAddFriend,
     openJoinDevice,
     openMyDevices,
     openMakeRecoveryKey,
     conversationWindow,
   } = createMessengerWindows(api, env, host, { openAbout, setRelayOnly })
+
+  // A tapped notification's chat (ADR-0068): opened once the Messenger is up, else the Messenger.
+  const [noticeChat, setNoticeChat] = createSignal<string | undefined>(takeChatFromAddress())
+  onCleanup(listenForChats(setNoticeChat))
+  createEffect(() => {
+    const chat = noticeChat()
+    const running = host.messenger()
+    if (chat === undefined || running === undefined) return
+    setNoticeChat(undefined)
+    const group = groupIdOf(chat)
+    const friend = running.friends().find((view) => view.log.id === chat)
+    if (group !== undefined && running.group(group) !== undefined) openGroup(group)
+    else if (friend !== undefined) openFriendConversation(friend.id)
+    else openMessenger()
+  })
   remindAboutRecoveryKey(api, host.messenger, openMakeRecoveryKey)
 
   const balloons = createMessageBalloons({
