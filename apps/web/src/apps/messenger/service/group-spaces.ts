@@ -993,6 +993,9 @@ export async function createGroupSpaces(deps: GroupDeps) {
       ended: keyed.ended,
       gone: [...new Set([...keyed.gone, ...goneOf(group)])].sort(),
     }
+    // A welcome carries everything: what went to their devices before (while they were out, say,
+    // and fetched nothing) may never have arrived.
+    for (const device of deviceState(log).active.keys()) group.peers.delete(device)
     group.welcome.add(friend)
     return ok(undefined)
   }

@@ -8,7 +8,7 @@
 //
 // The fake Lighthouse keeps a cursor per device, as a real one does: mail under a tag a device
 // didn't ask for when it looked is never listed to it again. A letter is listed only to the
-// devices it was sealed to, and kept 30 days.
+// devices it was sealed to, and kept as long as the mailbox's puts again keep it there.
 //
 // Checked at every step:
 // - A removed member's devices, and devices taken off a member's list, never hold a secret the
@@ -54,6 +54,11 @@ const crypto = fakeCrypto
 const seal = fakeSealCrypto(3)
 const MINUTE = 60 * 1000
 const DAY = 24 * 60 * MINUTE
+/**
+ * How long a letter can be fetched: the mailbox puts it again every 3 days for 30 days, under
+ * the day's tag, and each put lives 30 days (mailbox.ts).
+ */
+const MAIL_LIVES_MS = 57 * DAY
 const LIGHTHOUSE = { id: fakeSigner('lighthouse').id, name: 'Lighthouse', url: 'wss://l.test/' }
 
 /** A small seeded generator, so a failing run says its seed and plays again the same. */
@@ -119,12 +124,18 @@ async function play(seed: number, steps: number) {
   let made = 0
   const people = new Map<PeerId, Person>()
   const sims: Sim[] = []
-  /** Per member: secret gens the writer made after it knew they were out, until they're back. */
-  const forbidden = new Map<PeerId, Set<number>>()
-  /** Per removed device: gens the writer made after it knew of the removal. */
-  const forbiddenDevice = new Map<PeerId, Set<number>>()
+  // Secrets by their bytes: a recovery's new writer forks the chain, and its `gen` 2 isn't the
+  // old writer's.
+  /** Per member: secrets the writer made after it knew they were out, until they're back. */
+  const forbidden = new Map<PeerId, Set<string>>()
+  /** Per removed device: secrets the writer made after it knew of the removal. */
+  const forbiddenDevice = new Map<PeerId, Set<string>>()
   const failures: string[] = []
   const trace: string[] = []
+  const verbose =
+    (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env[
+      'GROUP_MODEL_TRACE'
+    ] === '2'
   const note = (line: string) => trace.push(line)
 
   const person = async (name: string, friends: readonly string[] = []): Promise<Person> => {
@@ -248,6 +259,18 @@ async function play(seed: number, steps: number) {
           )
       }
     }
+    const carried = (letter.body as { secret?: { gen?: number } }).secret
+    const body = letter.body as { chain?: unknown[]; tombs?: unknown[]; logs?: unknown[] }
+    if (verbose)
+      note(
+        `  . ${from.name} -> ${personOf(letter.member)?.name} [${letter.devices.map((d) => simOf(d)?.name).join(' ')}] ${letter.under.kind === 'space' ? `gen ${letter.under.gen}` : 'pair'} chain ${body.chain?.length} tombs ${body.tombs?.length} logs ${body.logs?.length} secret ${carried?.gen}`,
+      )
+    if (carried !== undefined)
+      note(
+        `  ${from.name} mails gen ${carried.gen} to ${personOf(letter.member)?.name} [${letter.devices
+          .map((device) => simOf(device)?.name ?? device.slice(0, 5))
+          .join(' ')}] under ${letter.under.kind === 'space' ? `gen ${letter.under.gen}` : 'pair'}`,
+      )
     const channel =
       letter.under.kind === 'space'
         ? `s:${letter.under.secret}`
@@ -282,9 +305,10 @@ async function play(seed: number, steps: number) {
           one.to === me &&
           channels.has(one.channel) &&
           one.devices.includes(sim.signer.id) &&
-          clock.now() - one.at < 30 * DAY,
+          clock.now() - one.at < MAIL_LIVES_MS,
       )
     sim.cursor = lighthouse.length
+    if (verbose && got.length > 0) note(`  . ${sim.name} takes ${got.length}`)
     if (got.length > 0) await sim.engine.take(got.map((one) => one.letter))
   }
 
@@ -310,7 +334,10 @@ async function play(seed: number, steps: number) {
         for (const id of from.engine.sendable()) {
           if (holds.has(id)) continue
           const card = await from.engine.card(id)
-          if (card !== undefined) await to.engine.takeCards([card])
+          if (card !== undefined) {
+            note(`  ${from.name} cards ${to.name} gen ${(card as { gen?: number }).gen}`)
+            await to.engine.takeCards([card])
+          }
         }
       }
   }
@@ -322,11 +349,11 @@ async function play(seed: number, steps: number) {
     for (const sim of sims) {
       const held = sim.engine.held(space)
       if (held === undefined) continue
-      const gens = [...held.secrets.keys()]
-      for (const gen of gens) {
-        if (forbidden.get(sim.person.first.id)?.has(gen) === true)
+      for (const [gen, secret] of held.secrets) {
+        const bytes = base32Encode(secret)
+        if (forbidden.get(sim.person.first.id)?.has(bytes) === true)
           failures.push(`(b) ${sim.name}, out of the group, holds gen ${gen}`)
-        if (forbiddenDevice.get(sim.signer.id)?.has(gen) === true)
+        if (forbiddenDevice.get(sim.signer.id)?.has(bytes) === true)
           failures.push(`(b) ${sim.name}, off its list, holds gen ${gen}`)
       }
       const view = await heldView(crypto, held.space, held.logs)
@@ -343,12 +370,15 @@ async function play(seed: number, steps: number) {
     const held = writer.engine.held(space)
     if (held === undefined) return
     const view = await heldView(crypto, held.space, held.logs)
+    const made = held.secrets.get(view.gen)
+    if (made === undefined) return
+    const secret = base32Encode(made)
     for (const p of people.values()) {
       const id = p.first.id
       if (id === held.space.owner || view.members.has(id)) continue
       if (!held.space.entries.some((entry) => entry.kind === 'add' && entry.member === id)) continue
       const set = forbidden.get(id) ?? new Set()
-      set.add(view.gen)
+      set.add(secret)
       forbidden.set(id, set)
     }
     for (const member of view.members.keys()) {
@@ -359,7 +389,7 @@ async function play(seed: number, steps: number) {
         if (state.active.has(sim.signer.id) || !deviceState(log).removedAt.has(sim.signer.id))
           continue
         const set = forbiddenDevice.get(sim.signer.id) ?? new Set()
-        set.add(view.gen)
+        set.add(secret)
         forbiddenDevice.set(sim.signer.id, set)
       }
     }
@@ -603,8 +633,11 @@ async function play(seed: number, steps: number) {
 }
 
 describe('group spaces in the Messenger, modelled', () => {
-  const seeds = 12
-  for (let seed = 1; seed <= seeds; seed += 1)
+  // More, or others, to look harder: GROUP_MODEL_SEEDS=200 GROUP_MODEL_FROM=1000.
+  const env = (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env
+  const seeds = Number(env?.['GROUP_MODEL_SEEDS'] ?? 12)
+  const from = Number(env?.['GROUP_MODEL_FROM'] ?? 1)
+  for (let seed = from; seed < from + seeds; seed += 1)
     it(`converges and keeps secrets from who's out (seed ${seed})`, async () => {
       expect(await play(seed, 40)).toEqual([])
     }, 120_000)
