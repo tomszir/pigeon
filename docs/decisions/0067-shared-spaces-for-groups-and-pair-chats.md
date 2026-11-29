@@ -294,6 +294,10 @@ One pass, scoped to [0064](0064-threat-model-for-friends-and-small-groups.md), b
 - **A letter ahead of its sender's log** is left unreceipted, and this device's summary goes to the sender's devices once per `head`, so the newer log comes. It's tried again after each mail check, so it doesn't wait for its next put.
 - **Bells** ring for group letters as for a friend's, naming `space:<id>`. The worker's table doesn't hold groups yet, so they show plain text.
 
+### As built (#314)
+
+- **Bells** for group letters are named: the worker's table holds each live, open group, with who each member device writes as ([0068](0068-notifications-while-pigeon-is-closed.md), As built (#314)).
+
 ### Model
 
 #### A member, per (space, member)

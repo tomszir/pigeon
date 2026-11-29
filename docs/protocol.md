@@ -1018,7 +1018,7 @@ A `mail:bell` letter that a put carries for the recipient's service worker to sa
   - `{ kind: "letter", space, id }`: `space` is the chat's id (1 to 128 characters), `id` the letter's
   - `{ kind: "invite", id }`: `id` the request's
 - `to` is the recipient's identity, `date` the UTC date of `at`, and the bell's own `id` is random. A letter put again carries a new bell with the same body.
-- Carried on each put of a `letter` to a friend and of an `invite` request. Never on a receipt, `self`, `sync`, `rekey`, `farewell` or `invite-answer`, or on a letter's copy to your own devices.
+- Carried on each put of a `letter` to a friend or a group member (each member's blob its own bell, sealed to that blob's devices), and of an `invite` request. Never on a receipt, `self`, `sync`, `rekey`, `farewell`, `space` or `invite-answer`, or on a letter's copy to your own devices.
 - One bell for every Lighthouse a put goes to, so a device pushed by two shows them as one.
 - Only a put sealed to every device the recipient lists rings. A letter put again for the devices still waiting carries none, since the devices that receipted it would be pushed a bell they can't open.
 - A Lighthouse from before push passes over `bell` and stores the blob. One that calls a put with `bell` malformed is put to again without it, so mail never depends on a bell.
@@ -1037,6 +1037,7 @@ A `mail:bell` letter that a put carries for the recipient's service worker to sa
 |     | otherwise                                                                                           | the space's name from the table       | no   |
 
 - Plain is "Pigeon: new mail". A notification's tag is `space`, or for an invite the `sender`.
+- A group's entry names who each of its devices writes as (`writers`), and a named notice for it says `<writer> wrote` with the group's name below (`New message` when the table names no one for that device). The writer is the signing device's in the table, never the bell's `sender`.
 
 ### Push on a device
 
@@ -1045,14 +1046,15 @@ Notify Me While Pigeon Is Closed, in Network, off by default and per device ([AD
 - **Turning it on:** a dialog says what the push service and the Lighthouses learn, then the browser asks. On an iPhone or iPad it's offered only in the Home Screen app. Not while relay-only is on, or on a device taken off your list: either turns it off.
 - **The key:** a new ECDSA P-256 push key with each subscription, its private half non-extractable, kept beside the sealing key. The subscription's `applicationServerKey` is its public half.
 - **Tokens:** 14 ES256 JWTs over `{ aud, exp, sub }`, signed at each registration: `aud` the endpoint's origin, the first `exp` a day ahead, each a day after the last. `sub` is the site's origin, or `https://pigeon.tomszir.com` on a page that isn't https.
-- **Tags:** the prints for each UTC day from yesterday to 14 days ahead, for every source a look fetches that takes letters or invites, from anyone but yourself: invites' first, then friends' in the look's order, at most 512.
+- **Tags:** the prints for each UTC day from yesterday to 14 days ahead, for every source a look fetches that takes letters or invites, from anyone but yourself: invites' first, then friends' in the look's order, then groups', at most 512. A group's are its space tags from this device's sealing `gen` up (ADR-0067), every group's own sealing `gen` before any group's other `gen`s. Worked out when it registers, so a group the look just took counts.
 - **Where:** after a look that read a Lighthouse to the end, at up to two of your own that take it, those it's at first, then in list order. Never at more than two at once: a registration still standing counts, and so does one asked this round whose answer timed out.
   - Each gets its own random drop value, kept from before it's asked, so a lost reply doesn't leave it `taken` and taking it off the list still starts afresh.
   - One unreachable or refusing is passed over for the next. One that calls `push-add` malformed isn't asked for an hour.
   - A Lighthouse is asked at most once an hour for the same endpoint and sources.
 - **Renewed** at the next such look, with the same endpoint and drop values:
   - once under 7 days remain of the latest registration still standing
-  - when the sources that ring change: a friend added or gone, a secret replaced, an invite link made or closed (a digest of their senders, tag schemes and secrets is kept with the registration)
+  - when the sources that ring change: a friend added or gone, a secret replaced, an invite link made or closed, a group joined, left or closed, or its `rekey` taken (a digest of their senders, tag schemes and secrets is kept with the registration)
+  - a group's change between looks registers at once, at the Lighthouses the last look read to the end
 - A registration that ran out is forgotten.
 - **Afresh**, with a new key and subscription, after `push-drop` at the Lighthouses still listed:
   - a Lighthouse it's at leaves your list
@@ -1061,14 +1063,16 @@ Notify Me While Pigeon Is Closed, in Network, off by default and per device ([AD
   - every registration ran out, as after 14 days closed
   - A new subscription that fails is tried again once an hour. Only the first, when push is turned on, turns it off.
 - **Off:** unsubscribe, then `push-drop` everywhere it was. A start that finds push off and a subscription left unsubscribes it. Forgetting this browser's Pigeon unsubscribes too.
-- **The worker's table**, in the same IndexedDB store: `{ v: 1, to, names, spaces: [{ id, name, devices }] }`, one space per friend's chat, rewritten after every look, whenever the friend list is saved, and when push changes.
+- **The worker's table**, in the same IndexedDB store: `{ v: 1, to, names, spaces: [{ id, name, devices, writers? }] }`, rewritten after every look, whenever the friend list is saved or a group changes, and when push changes:
+  - one space per friend's chat: its id, the friend's name, their devices
+  - one per live, open group: `space:<id>`, the name from `open` or the newest `name`, and the devices active on each other live member's newest log, each its first claimant's (Group spaces), with `writers` naming each device's member. A device taken off a list, or one a later member claims too, rings as no one else
 - **The worker** (`/sw.js`), on a push: `checkBell` against the table (see Bells), then always one notification:
-  - `<name> wrote`, `Pigeon: new mail`, or `Someone asked to be friends`, with the Bells table's `tag`
+  - `<name> wrote`, `<writer> wrote` with the group's name, `Pigeon: new mail`, or `Someone asked to be friends`, with the Bells table's `tag`
   - without sound while a Pigeon window is visible, or for a repeat
   - a push with no payload is junk
   - five junk in 24 hours: unsubscribes, shows "Pigeon turned notifications off", and leaves a flag for the page
   - one push at a time, so pushes that come together are each counted
-- Opening a notification opens or focuses Pigeon, which looks for mail. Opening a chat closes its notifications. A push never moves a cursor.
+- Opening a notification opens or focuses Pigeon, which looks for mail. A letter's opens its chat: the worker posts `{ type: "pigeon-open", chat }` to an open Pigeon, or opens `/?open=<chat>`. Opening a chat or a group closes its notifications. A push never moves a cursor.
 
 ### Claims
 
@@ -1228,7 +1232,7 @@ A group's chat goes by letter too ([ADR-0066](decisions/0066-letters-and-groups-
   - entries merge with the space room's checks: a departed member's only up to their cut, each device as its claimant's
 - **Receipts** go per device, under the tags it came by, to the sender's devices by the group's book: the space tags for the sender's identity, or the pair tags. A chat letter's goes only to a member still in the group.
 - **Who has a message:** a member whose awaited device receipted a letter carrying it, or whose device said in a room sync that it holds it. Each message of yours says who has it, who it's mailed to (a Lighthouse took their blob, first or on a put again), who it isn't mailed to yet ("Not mailed to Sam yet": no key, or no Lighthouse took it, and it waits in the outbox, put again at each mail check), and who was added after its `list`.
-- **Bells** ring as for a friend's letter, naming `space:<id>`, which the worker's table doesn't hold yet, so they show plain text.
+- **Bells** ring as for a friend's letter, one per member's blob, naming `space:<id>`. The worker's table names the group and who wrote (Push on a device). A put again only for the devices still waiting carries none (Bells).
 
 ### Limits
 
