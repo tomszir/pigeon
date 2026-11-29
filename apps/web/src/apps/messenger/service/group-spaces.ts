@@ -38,6 +38,7 @@ import {
   type ChatLog,
   type Crypto,
   chatCounts,
+  cleanHandle,
   type DeviceLog,
   deviceLogHead,
   deviceState,
@@ -207,6 +208,28 @@ export interface GroupAdded {
   readonly at: number
 }
 
+/**
+ * What happened to a group, from its chain and counting tombs, for the chat's lines (#313): who
+ * made it, added (`again` for a re-add), left or was removed, a rename, a close, and the pin a new
+ * owner device opened it with after a recovery. `id` is the entry's or tomb's signature, `by` the
+ * signer's identity, `at` the signer's clock.
+ */
+export type GroupEvent = {
+  readonly id: string
+  readonly at: number
+  readonly by: PeerId
+} & (
+  | { readonly kind: 'open' | 'name'; readonly name: string }
+  | {
+      readonly kind: 'add'
+      readonly member: PeerId
+      readonly name: string
+      readonly again: boolean
+    }
+  | { readonly kind: 'leave' | 'remove'; readonly member: PeerId; readonly name: string }
+  | { readonly kind: 'close' | 'pin' }
+)
+
 /** What the Messenger shows of a group. */
 export interface GroupView {
   readonly id: string
@@ -238,6 +261,8 @@ export interface GroupView {
   readonly mutedUntil?: number
   /** You may write in its chat on this device now. */
   readonly canChat: boolean
+  /** Its changes so far, oldest first. */
+  readonly events: readonly GroupEvent[]
 }
 
 export type GroupError =
@@ -603,6 +628,60 @@ export async function createGroupSpaces(deps: GroupDeps) {
     return out
   }
 
+  /** The group's changes, oldest first: each counting chain entry, and each counting tomb once. */
+  function eventsOf(group: Group): GroupEvent[] {
+    const { view } = group
+    // A member no longer in it keeps the name the owner last added them under.
+    const named = new Map<PeerId, string>()
+    const nameOf = (id: PeerId) =>
+      id === self || deps.isFriend(id) || view.members.has(id)
+        ? memberName(group, id)
+        : (named.get(id) ?? 'Someone')
+    const out: GroupEvent[] = []
+    const seen = new Set<PeerId>()
+    for (const entry of view.chain) {
+      const head = { id: entry.sig, at: entry.at, by: view.owner }
+      switch (entry.kind) {
+        case 'open':
+        case 'name':
+          out.push({ ...head, kind: entry.kind, name: cleanHandle(entry.name) || 'Group' })
+          break
+        case 'add':
+          named.set(entry.member, cleanHandle(entry.name) || 'Friend')
+          out.push({
+            ...head,
+            kind: 'add',
+            member: entry.member,
+            name: nameOf(entry.member),
+            again: seen.has(entry.member),
+          })
+          seen.add(entry.member)
+          break
+        case 'close':
+        case 'pin':
+          out.push({ ...head, kind: entry.kind })
+          break
+        case 'rekey':
+          break
+      }
+    }
+    const ended = new Set<string>()
+    for (const tomb of [...group.held.space.tombs].sort((a, b) => a.at - b.at)) {
+      const inc = `${tomb.member}/${tomb.inc}`
+      if (!view.ended.has(inc) || ended.has(inc)) continue
+      ended.add(inc)
+      out.push({
+        id: tomb.sig,
+        at: tomb.at,
+        by: tomb.by,
+        kind: tomb.by === tomb.member ? 'leave' : 'remove',
+        member: tomb.member,
+        name: nameOf(tomb.member),
+      })
+    }
+    return out.sort((a, b) => a.at - b.at)
+  }
+
   function viewOf(group: Group): GroupView {
     const { view } = group
     const key = groupKey(group.id)
@@ -660,6 +739,7 @@ export async function createGroupSpaces(deps: GroupDeps) {
       unread: unreadAfter(group.log, group.read, mine),
       ...(group.mutedUntil === undefined ? {} : { mutedUntil: group.mutedUntil }),
       canChat: roomSecretOf(group) !== undefined && ownActive(signer.id),
+      events: eventsOf(group),
     }
   }
 

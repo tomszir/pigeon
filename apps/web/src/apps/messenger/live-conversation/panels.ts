@@ -1,6 +1,7 @@
 // What a friend's chat puts on the screen: the log as panels with the marks that say how each of
 // your messages is getting there, a day line between days, and the messages that came by letter
-// while you were away folded into one envelope.
+// while you were away folded into one envelope. A group's chat (groups/group-chat.ts) folds its
+// letters the same way.
 import type { LogEntry, PeerId } from '@pigeon/core'
 import type {
   MessageEntry,
@@ -125,11 +126,15 @@ export function letterSections(
     const first = run[0]
     if (first !== undefined) {
       const through = listOf(throughOf(run))
+      // In a group, everyone who left one, once each, in the order they came.
+      const from = listOf([...new Set(run.map((entry) => entry.from))])
+      const authors = new Set(run.map((entry) => entry.author))
       out.push({
         kind: 'section',
         id: `letters-${first.id}`,
-        from: first.from,
-        title: `${first.from} left ${run.length} ${run.length === 1 ? 'message' : 'messages'} while you were away`,
+        from,
+        ...(authors.size === 1 && first.author !== undefined ? { author: first.author } : {}),
+        title: `${from} left ${run.length} ${run.length === 1 ? 'message' : 'messages'} while you were away`,
         how: `By letter, through ${through}`,
         label: `${countText(run.length)}, through ${through}`,
         entries: run,
@@ -159,7 +164,10 @@ export function letterSections(
  * Which entries had been read when a chat opened: all but the friend's last `unread`, since
  * `unread` counts what arrived since you last looked. Entries that come later aren't in it.
  */
-export function readAtOpen(view: FriendView, mine: (author: PeerId) => boolean): Set<string> {
+export function readAtOpen(
+  view: Pick<FriendView, 'unread' | 'log'>,
+  mine: (author: PeerId) => boolean,
+): Set<string> {
   const read = new Set<string>()
   let unread = view.unread
   for (const entry of view.log.entries.toReversed()) {

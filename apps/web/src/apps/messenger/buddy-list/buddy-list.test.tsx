@@ -257,6 +257,7 @@ const group = (over: Partial<GroupView>): GroupView => ({
   log: emptyLog('space:g'),
   unread: 0,
   canChat: true,
+  events: [],
   ...over,
 })
 

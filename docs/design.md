@@ -248,6 +248,19 @@ Unread messages from a friend that came by letter are one panel when the chat op
 - Its row in While You Were Away says "By letter, through Loft".
 - There's no Seal Letter. A message to an offline friend goes by letter by itself, and their chat's status bar says what you write waits at their Lighthouses.
 
+A group's chat (`apps/messenger/groups/`, #313) is the same panels:
+
+- Each member's run has their name over it, bold, in their own colour, which also draws their panels' left edge. The colours are `--pg-member-0` to `--pg-member-7`, each 5:1 or better on the chat area, a friend's panel and a tooltip.
+  - The owner, then each member in the order they were first added, takes the slot their id hashes to, or the next free one. So every device draws the same colours, and nobody's changes when someone joins or leaves.
+  - Yours stay on the right in Luna blue, with no name.
+- One mark per message of yours, settling as a friend's does. It's a button that opens a tooltip-pale list under the panel: each member and where it stands ("has it", "mailed, not received yet", "not mailed yet", "joined after it was written"). Escape closes it.
+  - Received is everyone it was written to having it. Otherwise the grey tick ("Received by 1 of 2", "Mailed"), or the warning for "Not mailed to Sam yet".
+  - The gaps are named under the panel: "Not mailed to Sam yet.", and "Sam joined after this was written, so it isn't on its way to them."
+- Letters from several people fold into one envelope: "Ren and Sam left 3 messages while you were away", beside the group's icon.
+- Its changes are etched lines among the messages, by when they were signed: "Rook made Book Club at 6:38 PM.", "Rook added Sam." ("again" for a re-add), "Sam left the group.", "Rook removed Sam.", "Rook renamed the group Readers.", "Rook closed the group.", and, after an owner recovery, "Waiting for Rook's new device." until the pin.
+- "Ren and Sam are typing..." is the typing panel ("Ren, Sam and 2 others" past three).
+- A chat nobody can write in (closed, waiting, or left) is drawn a little greyed, and a bar saying why takes the compose box's place.
+
 The buddy list:
 
 - Each friend's last message sits under their name (yours as "You: ..."), bold while unread, or "typing..." in green.
