@@ -33,7 +33,8 @@ export function mutedUntilText(until: number, now: number): string {
     : `until ${new Date(until).toLocaleDateString('en-US', { month: 'long', day: 'numeric' })} at ${clockTime(until)}`
 }
 
-function Dialog(props: { children: JSX.Element; buttons: JSX.Element }) {
+/** A small window's insides: its body, and the era's buttons along the bottom right. */
+export function Dialog(props: { children: JSX.Element; buttons: JSX.Element }) {
   return (
     <div class={classes(styles.dialog, useLayout() === 'phone' && styles.phone)}>
       <div class={styles.body}>{props.children}</div>

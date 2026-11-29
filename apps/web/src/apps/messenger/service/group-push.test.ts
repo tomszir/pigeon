@@ -238,7 +238,7 @@ describe('push for group letters', () => {
     expect(await opens('ren', renId, renPut.bell as string)).toBe(true)
     expect(await opens('mika', renId, renPut.bell as string)).toBe(false)
     expect(mikaPut.drops).toHaveLength(1)
-    // Mika's worker names who wrote, under the group's name.
+    // Mika's worker knows who wrote, though its notice names only the group.
     expect(await check(mikaPut)).toMatchObject({
       show: 'name',
       name: 'Book Club',

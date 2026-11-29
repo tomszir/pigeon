@@ -17,6 +17,8 @@ export interface ContactRow {
   readonly note?: string
   /** Their pixel pigeon, when the list shows pictures; undefined while it's worked out. */
   readonly avatar?: AvatarTraits | undefined
+  /** An icon in the bird's frame for a row that has no bird: a group's. */
+  readonly icon?: string | undefined
   /**
    * A second line, under the name, in rows with pictures: the last message, or what they're
    * doing ("typing..."), set in bold when it's unread.
@@ -193,6 +195,11 @@ export function ContactList(props: ContactListProps) {
                                 name={contact.name}
                                 decorative
                                 status={DOT[contact.presence]}
+                                placeholder={
+                                  contact.icon === undefined ? undefined : (
+                                    <img src={contact.icon} alt="" width={22} height={22} />
+                                  )
+                                }
                               />
                             </Show>
                           </Show>

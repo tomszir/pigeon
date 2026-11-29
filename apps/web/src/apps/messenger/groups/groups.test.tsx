@@ -5,6 +5,7 @@ import { emptyLog, type LogEntry } from '@pigeon/core'
 import { fireEvent, render, screen, within } from '@solidjs/testing-library'
 import { createSignal } from 'solid-js'
 import { describe, expect, it, vi } from 'vitest'
+import { tango } from '../../../ui/icons/icons.ts'
 import type { MessageEntry, SectionEntry } from '../../../ui/transcript/entries.ts'
 import { clockTime } from '../live-conversation/clock-text.ts'
 import { letterSections, readAtOpen } from '../live-conversation/panels.ts'
@@ -21,7 +22,7 @@ import {
   namesText,
   typingText,
 } from './group-chat.ts'
-import { GroupWindow } from './groups.tsx'
+import { GroupWindow, LeaveGroup, RenameGroup } from './groups.tsx'
 
 const NOON = Date.parse('2026-11-24T12:00:00Z')
 const MINUTE = 60_000
@@ -114,6 +115,10 @@ function stub(initial: GroupView, deliveries = new Map<string, GroupDelivery>(),
     typingGroup,
     sendGroup: vi.fn(async () => undefined),
     leaveGroup: vi.fn(async () => ({ ok: true })),
+    renameGroup: vi.fn(async () => ({ ok: true })),
+    muteGroup: vi.fn(async () => undefined),
+    removeGroupMember: vi.fn(async () => ({ ok: true })),
+    addGroupMember: vi.fn(async () => ({ ok: true })),
     pinGroup: vi.fn(async () => ({ ok: true })),
     dismissGroupNotice: vi.fn(async () => undefined),
   } as unknown as Messenger
@@ -600,7 +605,9 @@ describe('why nothing can be written', () => {
         members: [member('o', 'Rook', { owner: true }), member('s', 'Sam')],
       }),
     )
-    expect(text).toContain("You're no longer in this group. Its chat stays here to read.")
+    expect(text).toContain(
+      "You're no longer in this group. Its chat shows here only while this window stays open.",
+    )
     expect(text.some((one) => one.includes('You can write again'))).toBe(false)
   })
 
@@ -653,5 +660,206 @@ describe('typing and a closed group', () => {
     expect(
       within(chat).getByText('You closed the group. Its chat stays here to read.'),
     ).toBeTruthy()
+  })
+})
+
+describe("a group's window, laid out as a friend's conversation", () => {
+  const open = (view: GroupView, self = 'o') => {
+    const world = stub(view, new Map(), self)
+    const calls = { close: vi.fn(), about: vi.fn(), rename: vi.fn(), leave: vi.fn() }
+    render(() => (
+      <GroupWindow
+        messenger={world.messenger}
+        id="g"
+        onClose={calls.close}
+        onAbout={calls.about}
+        onRename={calls.rename}
+        onLeave={calls.leave}
+      />
+    ))
+    return { ...world, ...calls }
+  }
+  const pick = (menu: string, item: string) => {
+    fireEvent.click(screen.getByRole('menuitem', { name: menu }))
+    fireEvent.click(screen.getByRole('menuitem', { name: item }))
+  }
+  const asMember = (over: Partial<GroupView> = {}) =>
+    group({
+      isOwner: false,
+      canWrite: false,
+      members: [
+        member('o', 'Rook', { owner: true }),
+        member('r', 'Ren', { you: true }),
+        member('s', 'Sam'),
+      ],
+      ...over,
+    })
+
+  it('heads it "To:" the group, with its icon framed and lit while anyone else is online', () => {
+    const { setView } = open(group())
+    const to = screen.getByText('Book Club', { selector: 'strong' }).parentElement
+    expect(to?.textContent).toBe('To: Book Club (3 members)')
+    expect(screen.getByText('offline')).toBeTruthy()
+    const icon = document.querySelector(`img[src="${tango('network-workgroup', 32)}"]`)
+    expect(icon?.parentElement?.querySelector('[aria-hidden="true"]')).not.toBeNull()
+    expect(screen.getByText("Messages wait at members' Lighthouses as letters.")).toBeTruthy()
+    setView(
+      group({
+        members: [
+          member('o', 'Rook', { owner: true, you: true, online: true }),
+          member('r', 'Ren', { online: true }),
+          member('s', 'Sam'),
+        ],
+      }),
+    )
+    expect(screen.getByText('1 online, encrypted')).toBeTruthy()
+    expect(
+      screen.getByText("Messages go straight to who's here and wait as letters for the rest."),
+    ).toBeTruthy()
+  })
+
+  it('says whose new device it waits for, and where changes are made, in Members', () => {
+    const { setView } = open(
+      group({
+        status: 'waiting',
+        canChat: false,
+        canWrite: false,
+        writerDevice: 'Laptop',
+      }),
+    )
+    expect(screen.getByText('waiting for your new device')).toBeTruthy()
+    expect(screen.getByText('Read only.')).toBeTruthy()
+    expect(screen.queryByText(/from Laptop, the device that made your list/)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Members' }))
+    expect(screen.getByText(/from Laptop, the device that made your list/)).toBeTruthy()
+    setView(asMember({ status: 'waiting', canChat: false }))
+    expect(screen.getByText("waiting for Rook's new device")).toBeTruthy()
+  })
+
+  it('keeps who is in it in a drawer, closed until Members opens it', () => {
+    const { messenger } = open(group())
+    expect(screen.queryByRole('list', { name: 'Members' })).toBeNull()
+    const members = screen.getByRole('button', { name: 'Members' })
+    fireEvent.click(members)
+    expect(members.getAttribute('aria-pressed')).toBe('true')
+    const list = screen.getByRole('list', { name: 'Members' })
+    expect(within(list).getAllByRole('listitem')).toHaveLength(3)
+    fireEvent.click(within(list).getAllByRole('button', { name: 'Remove' })[0] as HTMLElement)
+    expect(messenger.removeGroupMember).toHaveBeenCalledWith('g', 'r')
+    fireEvent.click(members)
+    expect(screen.queryByRole('list', { name: 'Members' })).toBeNull()
+    // Actions, Members... does the same.
+    pick('Actions', 'Members...')
+    expect(screen.getByRole('list', { name: 'Members' })).toBeTruthy()
+  })
+
+  it('opens the drawer on its friend picker from Invite, only where the list is written', async () => {
+    open(group())
+    fireEvent.click(screen.getByRole('button', { name: 'Invite' }))
+    expect(screen.getByRole('list', { name: 'Members' })).toBeTruthy()
+    const add = screen.getByRole('combobox', { name: 'Add:' })
+    await Promise.resolve()
+    expect(document.activeElement).toBe(add)
+  })
+
+  it('offers no Invite, Add or Rename to a member who can only read the list', () => {
+    open(asMember())
+    expect(screen.queryByRole('button', { name: 'Invite' })).toBeNull()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Actions' }))
+    expect(screen.queryByRole('menuitem', { name: 'Add Friend...' })).toBeNull()
+    expect(screen.queryByRole('menuitem', { name: 'Rename Group...' })).toBeNull()
+  })
+
+  it('composes with only the message box and Send: no Leave or Close beside it', () => {
+    open(group())
+    const send = screen.getByRole('button', { name: 'Send' })
+    const compose = send.parentElement?.parentElement as HTMLElement
+    expect(within(compose).getAllByRole('button')).toEqual([send])
+    expect(within(compose).getByRole('textbox', { name: 'Message to Book Club' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /leave|close group/i })).toBeNull()
+  })
+
+  it('leaves or closes only from Actions, through a window that asks first', () => {
+    const owner = open(group())
+    pick('Actions', 'Close Group...')
+    expect(owner.leave).toHaveBeenCalledOnce()
+    expect(owner.messenger.leaveGroup).not.toHaveBeenCalled()
+  })
+
+  it('offers a member Leave Group..., which asks first too', () => {
+    const them = open(asMember())
+    pick('Actions', 'Leave Group...')
+    expect(them.leave).toHaveBeenCalledOnce()
+    expect(them.messenger.leaveGroup).not.toHaveBeenCalled()
+  })
+
+  it('has no Leave or Close for a closed group', () => {
+    open(group({ status: 'closed', canChat: false }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Actions' }))
+    expect(screen.queryByRole('menuitem', { name: 'Close Group...' })).toBeNull()
+    expect(screen.queryByRole('menuitem', { name: 'Leave Group...' })).toBeNull()
+  })
+
+  it('renames through its window, offers no Mute yet, and has File and Help', () => {
+    const first = open(group())
+    pick('Actions', 'Rename Group...')
+    expect(first.rename).toHaveBeenCalledOnce()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Actions' }))
+    expect(screen.queryByRole('menuitem', { name: /mute/i })).toBeNull()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Actions' }))
+    pick('File', 'Close')
+    expect(first.close).toHaveBeenCalledOnce()
+    pick('Help', 'About Pigeon')
+    expect(first.about).toHaveBeenCalledOnce()
+  })
+
+  it('clears your draft from Edit, and tells the others you stopped', () => {
+    const { typingGroup } = open(group())
+    const box = screen.getByRole('textbox', { name: 'Message to Book Club' }) as HTMLTextAreaElement
+    fireEvent.input(box, { target: { value: 'hello' } })
+    pick('Edit', 'Clear my draft')
+    expect(box.value).toBe('')
+    expect(typingGroup).toHaveBeenLastCalledWith('g', false)
+  })
+})
+
+describe("a group's small windows", () => {
+  it('asks before a member leaves, and leaves only on Leave Group', async () => {
+    const { messenger } = stub(
+      group({ isOwner: false, members: [member('o', 'Rook', { owner: true })] }),
+    )
+    const onClose = vi.fn()
+    render(() => <LeaveGroup messenger={messenger} id="g" onClose={onClose} />)
+    expect(screen.getByText(/leaves your list/)).toBeTruthy()
+    expect(screen.getByText(/unless Rook adds you again/)).toBeTruthy()
+    expect(screen.queryByText(/stays here to read/)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(messenger.leaveGroup).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Leave Group' }))
+    expect(messenger.leaveGroup).toHaveBeenCalledWith('g')
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalledTimes(2))
+  })
+
+  it("asks before the owner closes it for everyone, and says why it didn't", async () => {
+    const { messenger } = stub(group())
+    vi.mocked(messenger.leaveGroup).mockResolvedValue({ ok: false, error: 'not-writer' })
+    const onClose = vi.fn()
+    render(() => <LeaveGroup messenger={messenger} id="g" onClose={onClose} />)
+    expect(screen.getByText(/for everyone in it/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Close Group' }))
+    expect(await screen.findByText('Only the device that made your list can do that.')).toBeTruthy()
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('renames it for everyone', async () => {
+    const { messenger } = stub(group())
+    const onClose = vi.fn()
+    render(() => <RenameGroup messenger={messenger} id="g" onClose={onClose} />)
+    const field = screen.getByRole('textbox') as HTMLInputElement
+    expect(field.value).toBe('Book Club')
+    fireEvent.input(field, { target: { value: 'Readers' } })
+    fireEvent.click(screen.getByRole('button', { name: 'OK' }))
+    expect(messenger.renameGroup).toHaveBeenCalledWith('g', 'Readers')
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce())
   })
 })

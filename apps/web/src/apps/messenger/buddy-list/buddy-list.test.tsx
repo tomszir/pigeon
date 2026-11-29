@@ -2,6 +2,8 @@ import { emptyLog } from '@pigeon/core'
 import { fireEvent, render, screen } from '@solidjs/testing-library'
 import { createSignal } from 'solid-js'
 import { describe, expect, it, vi } from 'vitest'
+import { ContactList } from '../../../ui/contact-list/contact-list.tsx'
+import { tango } from '../../../ui/icons/icons.ts'
 import type { GroupView } from '../service/group-spaces.ts'
 import type { FriendView, Messenger } from '../service/messenger.ts'
 import { BuddyList, friendGroups, groupRow } from './buddy-list.tsx'
@@ -268,10 +270,88 @@ it('lists groups apart, by their `space:` key, saying who added you and when one
     id: 'space:g',
     name: 'Book Club',
     presence: 'online',
+    icon: tango('network-workgroup', 22),
     note: '(new)',
     preview: { text: '2 members' },
   })
   expect(groupRow(group({ status: 'waiting', members: [] })).note).toBe('(waiting)')
   const groups = friendGroups([], () => false, new Map(), {}, [], [group({})])
   expect(groups.map((one) => one.id)).toEqual(['groups'])
+})
+
+it("says who's typing in a group in place of its last message", () => {
+  const typing = group({
+    members: [
+      {
+        id: 'o',
+        name: 'Rook',
+        owner: true,
+        you: false,
+        online: true,
+        devices: ['o'],
+        active: ['o'],
+      },
+      {
+        id: 'm',
+        name: 'Mika',
+        owner: false,
+        you: true,
+        online: true,
+        devices: ['m'],
+        active: ['m'],
+      },
+      {
+        id: 'r',
+        name: 'Ren',
+        owner: false,
+        you: false,
+        online: true,
+        devices: ['r'],
+        active: ['r'],
+        typing: true,
+      },
+    ],
+    log: {
+      id: 'space:g',
+      entries: [{ author: 'o', seq: 1, lamport: 1, at: 1, text: 'hi', sig: 's' }],
+    },
+  })
+  expect(groupRow(typing).preview).toEqual({ text: 'Ren is typing...', kind: 'typing' })
+})
+
+it("draws a group's icon in the frame a friend's bird has, with its dot", () => {
+  render(() => (
+    <ContactList
+      label="Friends"
+      groups={[{ id: 'groups', label: 'Groups', contacts: [groupRow(group({}))] }]}
+      pictures
+    />
+  ))
+  const row = screen.getByRole('button', { name: /Book Club/ })
+  const icon = row.querySelector(`img[src="${tango('network-workgroup', 22)}"]`)
+  expect(icon).not.toBeNull()
+  // Inside the 2003 frame, with the online dot beside it.
+  expect(icon?.parentElement?.querySelector('[aria-hidden="true"]')).not.toBeNull()
+})
+
+it("opens a group's own menu on a right-click of its row", () => {
+  const { messenger } = named()
+  const withGroup = { ...messenger, groups: () => [group({})] } as unknown as Messenger
+  const menuFor = vi.fn((id: string) =>
+    id === 'space:g' ? [{ label: '&Open Group', onSelect: () => undefined }] : [],
+  )
+  render(() => (
+    <BuddyList
+      messenger={withGroup}
+      onOpenConversation={() => undefined}
+      onAddFriend={() => undefined}
+      menuFor={menuFor}
+      onAbout={() => undefined}
+      onClose={() => undefined}
+    />
+  ))
+  fireEvent.contextMenu(screen.getByRole('button', { name: /Book Club/ }))
+  expect(menuFor).toHaveBeenCalledWith('space:g')
+  expect(screen.getByRole('menu', { name: 'Group menu' })).toBeTruthy()
+  expect(screen.getByRole('menuitem', { name: 'Open Group' })).toBeTruthy()
 })

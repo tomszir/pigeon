@@ -15,7 +15,7 @@ import {
   type AddFriendTab,
   type IncomingInvite,
 } from '../apps/messenger/add-friend/add-friend.tsx'
-import { BuddyList } from '../apps/messenger/buddy-list/buddy-list.tsx'
+import { BuddyList, GROUP_PREFIX } from '../apps/messenger/buddy-list/buddy-list.tsx'
 import {
   BlockedPeople,
   FriendProfile,
@@ -23,7 +23,13 @@ import {
   RemoveFriend,
   RenameFriend,
 } from '../apps/messenger/friend-dialogs/friend-dialogs.tsx'
-import { GroupWindow, NewGroup } from '../apps/messenger/groups/groups.tsx'
+import {
+  canLeaveGroup,
+  GroupWindow,
+  LeaveGroup,
+  NewGroup,
+  RenameGroup,
+} from '../apps/messenger/groups/groups.tsx'
 import { JoinDevice } from '../apps/messenger/join-device/join-device.tsx'
 import { LinkDevice } from '../apps/messenger/link-device/link-device.tsx'
 import { LiveConversation } from '../apps/messenger/live-conversation/live-conversation.tsx'
@@ -124,9 +130,85 @@ export function createMessengerWindows(
       resizable: true,
       content: (window) => {
         messenger.markGroupRead(id)
-        return <GroupWindow messenger={messenger} id={id} onClose={window.close} />
+        return (
+          <GroupWindow
+            messenger={messenger}
+            id={id}
+            onClose={window.close}
+            onAbout={openAbout}
+            onRename={() => openRenameGroup(id)}
+            onLeave={() => openLeaveGroup(id)}
+          />
+        )
       },
     })
+  }
+
+  // A group's small windows, from its window's Actions menu or its row's menu in the list.
+  const groupDialog = (
+    kind: string,
+    id: string,
+    title: string,
+    size: { width: number; height: number },
+    content: (messenger: Messenger, close: () => void) => ReturnType<typeof RenameGroup>,
+  ) => {
+    const messenger = host.messenger()
+    if (messenger === undefined || messenger.group(id) === undefined) return
+    api.open(`${kind}:${id}`, {
+      title,
+      icon: tangoIcon('network-workgroup', 16),
+      bounds: { x: 512 - size.width / 2, y: 384 - size.height / 2 - 40, ...size },
+      controls: { minimize: false, maximize: false },
+      content: (window) => content(messenger, window.close),
+    })
+  }
+  const openRenameGroup = (id: string) =>
+    groupDialog('rename-group', id, 'Rename Group', { width: 340, height: 190 }, (m, close) => (
+      <RenameGroup messenger={m} id={id} onClose={close} />
+    ))
+  const openLeaveGroup = (id: string) => {
+    const owner = host.messenger()?.group(id)?.isOwner === true
+    groupDialog(
+      'leave-group',
+      id,
+      owner ? 'Close Group' : 'Leave Group',
+      { width: 400, height: 200 },
+      (m, close) => (
+        <LeaveGroup
+          messenger={m}
+          id={id}
+          onClose={() => {
+            close()
+            // Left, it's gone from your list, so its window goes too.
+            if (!m.groups().some((group) => group.id === id)) api.close(`group:${id}`)
+          }}
+        />
+      ),
+    )
+  }
+  /** A group's row menu in the list: open it, rename it, leave or close it. */
+  const groupMenu = (id: string): readonly MenuEntry[] => {
+    const messenger = host.messenger()
+    const view = messenger?.group(id)
+    if (messenger === undefined || view === undefined) return []
+    return [
+      { label: '&Open Group', onSelect: () => openGroup(id) },
+      ...(view.canWrite && view.status === 'open'
+        ? [{ label: 'Re&name...', onSelect: () => openRenameGroup(id) }]
+        : []),
+      ...(canLeaveGroup(view)
+        ? [
+            { kind: 'separator' } as const,
+            view.isOwner
+              ? {
+                  label: 'Close &Group...',
+                  disabled: !view.canWrite,
+                  onSelect: () => openLeaveGroup(id),
+                }
+              : { label: '&Leave Group...', onSelect: () => openLeaveGroup(id) },
+          ]
+        : []),
+    ]
   }
 
   const openNewGroup = () =>
@@ -471,7 +553,9 @@ export function createMessengerWindows(
           onOpenGroup={openGroup}
           onNewGroup={openNewGroup}
           onAddFriend={(tab) => openAddFriend(undefined, tab)}
-          menuFor={friendMenu}
+          menuFor={(id) =>
+            id.startsWith(GROUP_PREFIX) ? groupMenu(id.slice(GROUP_PREFIX.length)) : friendMenu(id)
+          }
           onBlockedPeople={openBlocked}
           onMyDevices={openMyDevices}
           onLinkDevice={openLinkDevice}

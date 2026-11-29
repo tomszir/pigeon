@@ -1037,7 +1037,7 @@ A `mail:bell` letter that a put carries for the recipient's service worker to sa
 |     | otherwise                                                                                           | the space's name from the table       | no   |
 
 - Plain is "Pigeon: new mail". A notification's tag is `space`, or for an invite the `sender`.
-- A group's entry names who each of its devices writes as (`writers`), and a named notice for it says `<writer> wrote` with the group's name below (`New message` when the table names no one for that device). The writer is the signing device's in the table, never the bell's `sender`.
+- A named notice says `You have a letter from <name>` for a friend's chat and `New letter in <group>` for a group's, with no body. A group's entry names who each of its devices writes as (`writers`), the signing device's in the table, never the bell's `sender`, but the notice names only the group.
 
 ### Push on a device
 
@@ -1069,7 +1069,7 @@ Notify Me While Pigeon Is Closed, in Network, off by default and per device ([AD
   - one space per friend's chat: its id, the friend's name, their devices
   - one per live, open group: `space:<id>`, the name from `open` or the newest `name`, and the devices active on each other live member's newest log, each its first claimant's (Group spaces), with `writers` naming each device's member. A device taken off a list, or one a later member claims too, rings as no one else
 - **The worker** (`/sw.js`), on a push: `checkBell` against the table (see Bells), then always one notification:
-  - `<name> wrote`, `<writer> wrote` with the group's name, `Pigeon: new mail`, or `Someone asked to be friends`, with the Bells table's `tag`
+  - `You have a letter from <name>`, `New letter in <group>`, `Pigeon: new mail`, or `Someone asked to be friends`, with the Bells table's `tag`
   - without sound while a Pigeon window is visible, or for a repeat
   - a push with no payload is junk
   - five junk in 24 hours: unsubscribes, shows "Pigeon turned notifications off", and leaves a flag for the page

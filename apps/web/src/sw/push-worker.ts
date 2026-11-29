@@ -2,8 +2,9 @@
 // checks (checkBell, @pigeon/core) against the table the page wrote, and always shows something,
 // since iPhone revokes a subscription that shows nothing and Chrome shows its own text. Five junk
 // pushes in a day and it unsubscribes, says so, and leaves a flag for the page to start afresh.
-// It never opens a letter, never touches Olm state, and moves no cursor. A group's bell (#314)
-// says "<Writer> wrote" with the group's name, and tapping a letter's notice opens its chat.
+// It never opens a letter, never touches Olm state, and moves no cursor. A friend's letter says
+// "You have a letter from <name>", a group's (#314) "New letter in <group>", and tapping a
+// letter's notice opens its chat.
 import { type BellVerdict, type Crypto, checkBell, type SealCrypto } from '@pigeon/core'
 import {
   bellSpaces,
@@ -35,9 +36,10 @@ export const NOTICE = {
   invite: 'Someone asked to be friends',
   off: 'Pigeon turned notifications off',
   offBody: 'Open it to turn them on.',
-  wrote: (name: string) => `${name} wrote`,
-  /** A group's bell whose writer the table doesn't name; the group's name goes below. */
-  group: 'New message',
+  /** A friend's letter, by the name you call them. */
+  letterFrom: (name: string) => `You have a letter from ${name}`,
+  /** A group's letter, by the group's name, whoever in it wrote. */
+  letterIn: (group: string) => `New letter in ${group}`,
 } as const
 
 export interface Notice {
@@ -78,13 +80,11 @@ const timesOf = (value: unknown): number[] =>
 export function noticeOf(verdict: BellVerdict, silent: boolean): Notice {
   if (verdict.show === 'name')
     return {
-      // A group's: "Toms wrote", with the group's name. A friend's chat is named for them.
-      ...(verdict.writer === undefined
-        ? { title: NOTICE.wrote(verdict.name) }
-        : {
-            title: verdict.writer === '' ? NOTICE.group : NOTICE.wrote(verdict.writer),
-            body: verdict.name,
-          }),
+      // A friend's chat is named for them, a group's for the group: a writer only a group has.
+      title:
+        verdict.writer === undefined
+          ? NOTICE.letterFrom(verdict.name)
+          : NOTICE.letterIn(verdict.name),
       tag: verdict.tag,
       open: verdict.tag,
       silent: silent || verdict.repeat,

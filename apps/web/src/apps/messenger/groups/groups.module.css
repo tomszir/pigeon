@@ -1,7 +1,7 @@
-/* A group's window and New Group: plain era controls in a column, then the chat in panels. */
+/* New Group, and what a group's window adds to a conversation's layout (conversation.module.css):
+   its notices, the members drawer, and the bar that stands in for a compose box. */
 
-.dialog,
-.window {
+.dialog {
   display: flex;
   flex-direction: column;
   flex-grow: 1;
@@ -10,10 +10,38 @@
   padding: 12px;
 }
 
-.head {
+/* The notices and the members drawer, between the "To:" line and the chat; empty, it takes no room.
+   On a short screen or over a keyboard they scroll in their own strip, so the chat and the compose
+   box stay in view. */
+.sheets {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 4px;
+  min-height: 0;
+  max-height: 45%;
+  overflow-y: auto;
+  margin: 0 3px;
+}
+
+.sheets > * {
+  flex: none;
+}
+
+.sheets > :last-child {
+  margin-bottom: 4px;
+}
+
+/* Who's in it, in an etched box like the era's group boxes, scrolling past a few names. */
+.drawer {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 6px;
+  max-height: 180px;
+  overflow: auto;
+  padding: 6px 8px;
+  border: 1px solid var(--pg-group-border);
+  box-shadow: inset 1px 1px var(--pg-panel-highlight);
 }
 
 .lead,
@@ -96,30 +124,9 @@
   gap: 6px;
 }
 
-.grow {
-  flex-grow: 1;
-}
-
-.chat {
-  display: flex;
-  flex-direction: column;
-  flex-grow: 1;
-  min-height: 120px;
-}
-
 /* A chat that can't be written in: its panels a little greyed, behind a still frame. */
 .readOnly {
   filter: saturate(0.45);
-}
-
-.compose {
-  display: flex;
-  align-items: stretch;
-  gap: 5px;
-}
-
-.send {
-  flex: none;
 }
 
 /* What stands in for the compose box when nothing can be written: an etched, tooltip-pale bar. */
@@ -127,7 +134,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  margin: 0;
+  margin: 4px 3px 5px;
   padding: 5px 8px;
   border: 1px solid var(--pg-group-border);
   background: var(--pg-surface);
@@ -145,4 +152,14 @@
   justify-content: flex-end;
   gap: 6px;
   margin-top: auto;
+}
+
+.choices {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.wide {
+  width: 100%;
 }
