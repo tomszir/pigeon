@@ -679,7 +679,7 @@ export async function createMessenger(deps: MessengerDeps) {
         sources.push({
           sender: self,
           secret,
-          kinds: ['self', 'receipt', 'letter', 'rekey', SYNC_MAIL_KIND],
+          kinds: ['self', 'receipt', 'letter', 'rekey', SYNC_MAIL_KIND, SPACE_MAIL_KIND],
           replyTo: () => selfRecipient(),
         })
     for (const view of friendList()) {
@@ -865,6 +865,11 @@ export async function createMessenger(deps: MessengerDeps) {
   async function mailGroupLetter(letter: GroupLetter): Promise<boolean> {
     if (mailbox === undefined) return false
     const { member } = letter
+    // To your own other devices: through your self mailbox, which all of them read.
+    if (letter.under.kind === 'self') {
+      const to = await selfRecipient(letter.devices)
+      return to === undefined ? false : mailbox.queue(SPACE_MAIL_KIND, to, letter.body)
+    }
     const book =
       member === self || friend(member) !== undefined ? await mailBook(member) : undefined
     const keys = letter.devices.flatMap((device) => {

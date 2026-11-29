@@ -13,8 +13,10 @@
 // Checked at every step:
 // - A removed member's devices, and devices taken off a member's list, never hold a secret the
 //   writer made after it knew of the removal (b).
-// - Every `mail:space` letter sealed under a space `gen` goes under one that every device of that
-//   member the sender has heard from holds (c).
+// - Every `mail:space` letter sealed under a space `gen` goes under one every device of that
+//   member the sender has heard from said it holds: its sealing `gen` (c). Letters to a friend
+//   with a device not heard from yet, and to your own devices, go under pair and self tags,
+//   which every device of theirs reads.
 // - A device whose view of the group waits after an owner recovery joins no room for it and
 //   sends no chat (d).
 // At the end, with everyone online and nothing more happening, every active device of every live
@@ -248,12 +250,11 @@ async function play(seed: number, steps: number) {
         const there = simOf(device)
         const held = there?.engine.held(letter.space)
         if (held === undefined) continue
-        // Sealed above what it said it holds, or above everything it holds: it can't fetch it.
-        // Below the lowest it holds, or a gen it jumped over (a newer secret came first), it
-        // can't either, but that's ADR-0067's own gap: the sender knows only each device's
-        // newest gen, and a device not heard from yet counts as holding the gen of its add.
-        const gens = [...held.secrets.keys()]
-        if (gen > known.gen || gen > Math.max(...gens))
+        // Sealed above what it said it holds: it can't fetch it. Below the lowest it holds, or
+        // a gen it jumped over (a newer secret came first), or one a fork since let go, it can't
+        // either, but that's ADR-0067's own gap: the sender knows only each device's newest
+        // gen, and a device not heard from yet counts as holding the gen of its add.
+        if (gen > known.gen)
           failures.push(
             `(c) ${from.name} sealed to ${there?.name} under gen ${gen}, above what it holds (it said ${known.gen})`,
           )
@@ -274,7 +275,9 @@ async function play(seed: number, steps: number) {
     const channel =
       letter.under.kind === 'space'
         ? `s:${letter.under.secret}`
-        : `p:${[from.person.first.id, letter.member].sort().join(':')}`
+        : letter.under.kind === 'self'
+          ? `m:${letter.member}`
+          : `p:${[from.person.first.id, letter.member].sort().join(':')}`
     lighthouse.push({
       channel,
       to: letter.member,
@@ -295,6 +298,7 @@ async function play(seed: number, steps: number) {
     if (!sim.online) return
     const me = sim.person.first.id
     const channels = new Set([
+      `m:${me}`,
       ...sim.engine.sources().map((source) => `s:${source.secret}`),
       ...[...sim.person.friends].map((friend) => `p:${[me, friend].sort().join(':')}`),
     ])
@@ -308,7 +312,15 @@ async function play(seed: number, steps: number) {
           clock.now() - one.at < MAIL_LIVES_MS,
       )
     sim.cursor = lighthouse.length
-    if (verbose && got.length > 0) note(`  . ${sim.name} takes ${got.length}`)
+    if (verbose && got.length > 0)
+      note(
+        `  . ${sim.name} takes ${got.length}: ${got
+          .map((one) => {
+            const body = one.letter.body as { chain?: { epoch: number; seq: number }[] }
+            return `${simOf(one.letter.from)?.name}@${one.channel.slice(0, 1)}[${(body.chain ?? []).map((entry) => `${entry.epoch}/${entry.seq}`).join(',')}]`
+          })
+          .join(' ')}`,
+      )
     if (got.length > 0) await sim.engine.take(got.map((one) => one.letter))
   }
 
@@ -346,6 +358,9 @@ async function play(seed: number, steps: number) {
 
   /** (b) and (d), after every step. */
   async function check(space: string) {
+    // A secret new since the last step is the writer's: who mustn't hold it is marked first.
+    const writer = writerSim(owner)
+    if (writer !== undefined) await rekeyed(space, writer)
     for (const sim of sims) {
       const held = sim.engine.held(space)
       if (held === undefined) continue
@@ -363,9 +378,17 @@ async function play(seed: number, steps: number) {
         if (sim.engine.canChat(space)) failures.push(`(d) ${sim.name} would chat while waiting`)
       }
     }
+    noteSeen()
   }
 
-  /** The writer just made a new secret: mark who mustn't get it. */
+  /** Every secret any device held after the last step, by its bytes. */
+  const seen = new Set<string>()
+  const noteSeen = () => {
+    for (const sim of sims)
+      for (const secret of sim.engine.held(space)?.secrets.values() ?? [])
+        seen.add(base32Encode(secret))
+  }
+  /** The writer may have made a new secret: if nobody held it before, mark who mustn't get it. */
   async function rekeyed(space: string, writer: Sim) {
     const held = writer.engine.held(space)
     if (held === undefined) return
@@ -373,6 +396,7 @@ async function play(seed: number, steps: number) {
     const made = held.secrets.get(view.gen)
     if (made === undefined) return
     const secret = base32Encode(made)
+    if (seen.has(secret)) return
     for (const p of people.values()) {
       const id = p.first.id
       if (id === held.space.owner || view.members.has(id)) continue
@@ -436,8 +460,6 @@ async function play(seed: number, steps: number) {
   await turn()
 
   let linked = 0
-  /** The newest gen the writer had last time it was looked at. */
-  let lastGen = 0
   for (let step = 0; step < steps; step += 1) {
     const roll = rand.int(100)
     const writer = writerSim(owner)
@@ -468,8 +490,7 @@ async function play(seed: number, steps: number) {
     } else if (roll < 31) {
       if (writer?.online === true) await writer.engine.rename(space, `Club ${step}`)
     } else if (roll < 35) {
-      if (writer?.online === true && (await writer.engine.rekey(space)))
-        await rekeyed(space, writer)
+      if (writer?.online === true) await writer.engine.rekey(space)
     } else if (roll < 41) {
       // A member links a device, or takes one off.
       const who = rand.pick(members)
@@ -554,14 +575,6 @@ async function play(seed: number, steps: number) {
       const pinned = await now.engine.pin(space, out === undefined ? [] : [out.id])
       note(`${step} ${now.name} pins, out: ${out?.name ?? '-'}: ${pinned.ok ? 'ok' : pinned.error}`)
     }
-    // A rekey the writer made on its own, after a removal it heard of.
-    if (now !== undefined) {
-      const gen = now.engine.group(space)?.gen
-      if (gen !== undefined && gen !== lastGen) {
-        lastGen = gen
-        await rekeyed(space, now)
-      }
-    }
     await turn()
     await check(space)
     if (failures.length > 0) break
@@ -578,11 +591,6 @@ async function play(seed: number, steps: number) {
     const now = writerSim(owner)
     const review = now?.engine.group(space)?.review
     if (now !== undefined && review !== undefined) await now.engine.pin(space, [])
-    const gen = now?.engine.group(space)?.gen
-    if (now !== undefined && gen !== undefined && gen !== lastGen) {
-      lastGen = gen
-      await rekeyed(space, now)
-    }
     await turn()
     await clock.tick(round % 10 === 9 ? DAY : 6000)
     await check(space)
@@ -624,6 +632,13 @@ async function play(seed: number, steps: number) {
       for (const sim of active(personOf(member))) {
         const got = await spell(sim)
         if (got !== want) failures.push(`(a) ${sim.name} holds ${got}, the writer ${want}`)
+        if (got !== want && verbose)
+          for (const who of [sim, writer]) {
+            const held = who.engine.held(space)
+            note(
+              `  ${who.name}: owner epoch ${held === undefined ? '-' : deviceState(held.logs.get(owner.first.id) as DeviceLog).epoch} entries ${held?.space.entries.map((entry) => `${entry.epoch}/${entry.seq}/${entry.kind}`).join(' ')} pending ${held?.space.pending?.entries.map((entry) => `${entry.epoch}/${entry.seq}/${entry.kind}`).join(' ')}`,
+            )
+          }
       }
   }
   for (const sim of sims) await sim.engine.close()

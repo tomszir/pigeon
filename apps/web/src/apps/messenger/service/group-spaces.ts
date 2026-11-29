@@ -17,11 +17,13 @@
 // - What this device signs goes at once to the live members' devices (and, for a leave, to your
 //   other devices). Everything else it took or learned goes 5 seconds after the last change
 //   (`SPACE_MAIL_WAIT_MS`), at most `SPACE_LETTERS_PER_DAY` such letters a UTC day per group.
-// - A letter to a member goes under the space tags of that member's sealing `gen`. A welcome goes
-//   under the pair tags shared with that member: from the writer to someone it adds, and from a
-//   friend to a member none of whose devices this device has heard from since it last heard
-//   from them (a recovery onto a new device). A member device still on a `gen` 30 days after its
-//   successor is sent under pair tags by members who are its friends.
+// - A letter to a member goes under the space tags of that member's sealing `gen`. Between
+//   friends it goes under their pair tags instead while one of the member's devices hasn't been
+//   heard from (it may hold only a newer secret, from a card or a recovery's welcome), for a
+//   welcome, and for a member device still on a `gen` 30 days after its successor. A welcome
+//   goes from the writer to someone it adds, from any owner device to a friend member never
+//   heard from, and from a friend to a member whose devices since are all new (a recovery onto
+//   a new device). Letters to your own other devices go under your self mailbox's tags.
 // - Mail is fetched under every `gen` from your own sealing `gen` to the newest held, and older
 //   ones for 30 days after this device took the next.
 //
@@ -130,9 +132,13 @@ export interface GroupLetter {
   /** Whose devices it's sealed to, as one blob. */
   readonly member: PeerId
   readonly devices: readonly PeerId[]
-  /** Under the pair tags shared with `member`, or the space tags of one `gen`. */
+  /**
+   * Under the pair tags shared with `member`, your self mailbox's tags for your own devices, or
+   * the space tags of one `gen`.
+   */
   readonly under:
     | { readonly kind: 'pair' }
+    | { readonly kind: 'self' }
     | { readonly kind: 'space'; readonly gen: number; readonly secret: string }
   /** The sealing keys the group's book holds for `devices`; a friend's mail book fills the rest. */
   readonly keys: readonly SealingKey[]
@@ -888,7 +894,13 @@ export async function createGroupSpaces(deps: GroupDeps) {
   ): GroupLetter['under'] | undefined {
     const { member } = letter
     const friend = member !== self && deps.isFriend(member)
+    // Your own devices all read your self mailbox, whichever secrets each holds.
+    if (member === self) return { kind: 'self' }
     if (welcome.has(member)) return friend ? { kind: 'pair' } : undefined
+    // A device not heard from yet may hold only a newer secret than the gen of its add (a card,
+    // or a recovery's welcome): a friend's devices all read the pair tags.
+    if (friend && letter.devices.some((device) => group.peers.get(device)?.known === undefined))
+      return { kind: 'pair' }
     const gen = sealingGen(group.view, group.held, member, knownGens(group))
     if (friend && leftBehind(group, gen)) return { kind: 'pair' }
     const space = (at: number) => {

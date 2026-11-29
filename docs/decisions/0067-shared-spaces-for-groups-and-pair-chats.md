@@ -272,13 +272,14 @@ One pass, scoped to [0064](0064-threat-model-for-friends-and-small-groups.md), b
 
 ### As built (#309)
 
-- **Receipts.** `mail:space` is answered with receipts like other mail, under the same space tags, to the sender's devices by the group's book. Each fetch looks under one source per space secret, which takes both.
+- **Tags.** A member's letter goes under their sealing `gen`'s space tags only while every device of theirs has been heard from. Between friends it goes under the pair tags while one hasn't: a device not heard from may hold only a newer secret (from a card, or a recovery's welcome) than the `gen` of its member's add, which the sealing `gen` assumes. Letters to your own other devices, a leave among them, go under your self mailbox's tags. The model test found both: a recovering member's devices otherwise never reached the new owner device, nor a sibling that took a card.
+- **Receipts.** `mail:space` is answered with receipts like other mail, under the same tags, to the sender's devices by the group's book. Each fetch looks under one source per space secret, which takes both.
 - **Who welcomes.** The writer welcomes whoever it adds. Any owner device welcomes a friend member none of whose devices it has heard from. A friend welcomes a member it heard from before whose devices are all new since (a recovery onto a new device).
 - **Space cards go one page per group** in `mail:sync`, the first `spaceCards` page. A group too big for one page reaches a device linked later by `mail:space` and the room.
 - **`holds` asks too.** A device that hears another of yours hold an id it lacks says its own `holds` once, so a group (which the shared log doesn't name) reaches a device with nothing else to say ([0062](0062-your-devices-in-step-through-a-shared-log.md)).
 - **Room state on change only.** A device announces its `space-summary` when what it holds changed, never after taking `space-state` that changed nothing, so two copies of one device log spelled apart can't keep a pair answering each other.
 - **Group chat goes in the rooms only** until group letters (#311).
-- **Found by the model test.** A device that took a newer secret first (from a card, or past a `gen` it missed) holds no older one, so mail sealed under a member's older sealing `gen` waits for its siblings or the room until its summary is heard.
+- **Left as ADR-0067 has it.** A device that took a newer secret past a `gen` it missed holds no older one, so mail from a member who isn't its friend, sealed under its member's older sealing `gen`, waits for its siblings or the room until its summary is heard.
 
 ### Model
 
