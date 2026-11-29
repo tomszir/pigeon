@@ -356,8 +356,11 @@ describe('a group space', () => {
     const late = await mergeSpace(crypto, added.space, { tombs: [await tombAt(30)] }, after)
     expect(late.tombs).toHaveLength(1)
     expect(memberStatus(await view(late, after), ann.id)).toBe('in')
+    // Held, but not among the view's tombs: nothing reads it as a removal.
+    expect((await view(late, after)).tombs).toEqual([])
     const early = await mergeSpace(crypto, added.space, { tombs: [await tombAt(29)] }, after)
     expect(memberStatus(await view(early, after), ann.id)).toBe('out')
+    expect((await view(early, after)).tombs).toEqual(early.tombs)
   })
 
   it("cuts a departed member's chat: lowest upto per incarnation, highest over incarnations", async () => {

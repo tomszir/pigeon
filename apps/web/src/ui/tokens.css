@@ -73,6 +73,16 @@
   --pg-panel-own-border: #7ba2e7;
   --pg-panel-highlight: #ffffff;
   --pg-panel-shadow: rgb(0 20 80 / 16%);
+  /* A group member's colour: their name over their panels, and the panels' leading edge. Each
+     reads at 5:1 or better on the chat area, a friend's panel and a tooltip. */
+  --pg-member-0: #b5321a;
+  --pg-member-1: #2f6a1f;
+  --pg-member-2: #0b5e8a;
+  --pg-member-3: #7a3a9c;
+  --pg-member-4: #8a5600;
+  --pg-member-5: #a3236a;
+  --pg-member-6: #1d6b66;
+  --pg-member-7: #4a4fb5;
   --pg-task-pane-link: #215dc6;
 
   /* Gradients */

@@ -248,6 +248,25 @@ Unread messages from a friend that came by letter are one panel when the chat op
 - Its row in While You Were Away says "By letter, through Loft".
 - There's no Seal Letter. A message to an offline friend goes by letter by itself, and their chat's status bar says what you write waits at their Lighthouses.
 
+A group's chat (`apps/messenger/groups/`, #313) is the same panels:
+
+- Each member's run has their name over it, bold, in their own colour, which also draws their panels' left edge. The colours are `--pg-member-0` to `--pg-member-7`, each 5:1 or better on the chat area, a friend's panel and a tooltip.
+  - The owner, then each member in the order the chain first adds them (never by a clock), takes the slot their id hashes to, or the next free one. So every device draws the same colours, and nobody's changes when someone joins or leaves.
+  - Groups of 9 to 12 reuse the 8 slots, so two members may share a colour. Their names still tell them apart.
+  - Someone who left or was removed keeps their name and colour on what they wrote.
+  - Yours stay on the right in Luna blue, with no name.
+- One mark per message of yours, settling as a friend's does. It's a button that opens a tooltip-pale list under the panel: each member and where it stands ("has it", "mailed, not received yet", "not mailed yet", "joined after it was written"). Escape closes it.
+  - Received is everyone it was written to having it. Otherwise the grey tick ("Received by 1 of 2", "Mailed"), or the warning for "Not mailed to Sam yet".
+  - "Sealing" is only on a message the next letter still carries to someone.
+  - A gap a look could close is named under the panel: "Not mailed to Sam yet." Who joined after a message was written is in its list and tooltip alone ("Written before Sam joined."), or "has it" once a sync brought it, so older messages carry no line.
+- Letters from several people fold into one envelope: "Ren and Sam left 3 messages while you were away", beside the group's icon. Each sender is named once.
+- Its changes are etched lines among the messages, in the chain's order: "Rook made Book Club at 6:38 PM.", "Rook added Sam." ("again" for a re-add), "Sam left the group.", "Rook removed Sam.", "Rook renamed the group Readers.", "Rook closed the group."
+  - A leave or removal is drawn from a counting tomb of an incarnation the chain added, once it ends the member's last live one.
+  - The line that adds you says what letters never bring: "Rook added you. Earlier messages aren't mailed to you." ("Messages from while you were out" for a re-add), unless you were in it from the start.
+  - After an owner recovery, no change is drawn, only "Waiting for Rook's new device." until the pin.
+- "Ren and Sam are typing..." is the typing panel ("Ren, Sam and 2 others" past three).
+- A chat nobody can write in (closed, waiting, or left) is drawn a little greyed, and a bar saying why takes the compose box's place.
+
 The buddy list:
 
 - Each friend's last message sits under their name (yours as "You: ..."), bold while unread, or "typing..." in green.

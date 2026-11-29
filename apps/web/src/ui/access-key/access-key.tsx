@@ -26,6 +26,9 @@ export function parseAccessKey(text: string): AccessKeyText {
   return { before: text.replaceAll('&&', '&'), key: '', after: '' }
 }
 
+/** Text with no access key, such as a name someone chose: each "&" doubled, drawn as itself. */
+export const literalText = (text: string): string => text.replaceAll('&', '&&')
+
 /** The plain text, for aria labels and titles. */
 export function plainText(text: string): string {
   const { before, key, after } = parseAccessKey(text)

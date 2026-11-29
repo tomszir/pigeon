@@ -177,6 +177,21 @@ describe('group letters, one device', () => {
     expect(letters.delivery(ID, hello, [ann, ben]).has).toEqual([ann, ben])
   })
 
+  it('keeps an earlier message out of "sealing" while the next one is sealed', async () => {
+    const { clock, letters, write, sealed } = setup()
+    const hello = await write('Hello')
+    await clock.tick(6000)
+    await flush()
+    await letters.receipted(ann, sealed[0]?.id as string)
+    expect(letters.delivery(ID, hello, [ann, ben])).toMatchObject({ has: [ann], mailed: [ben] })
+    // The second waits its few seconds; the first stays received by Ann and mailed to Ben.
+    const again = await write('Again')
+    expect(letters.delivery(ID, again, [ann, ben]).sealing).toBe(true)
+    const first = letters.delivery(ID, hello, [ann, ben])
+    expect(first.sealing).toBeUndefined()
+    expect(first).toMatchObject({ has: [ann], mailed: [ben], notMailed: [] })
+  })
+
   it('mails a member only what was written once their add was in the list', async () => {
     const { clock, letters, write, sealed, added, setHead } = setup()
     const before = await write('Before Sam')
@@ -192,6 +207,13 @@ describe('group letters, one device', () => {
     expect(toSam.flatMap((one) => entriesOf(one.body))).toEqual(['With Sam'])
     expect(letters.delivery(ID, before, [ann, ben, sam]).joinedAfter).toEqual([sam])
     expect(letters.delivery(ID, after, [ann, ben, sam]).joinedAfter).toEqual([])
+    // Sam's device syncs it from the rooms: Sam has it, though it was written before Sam joined.
+    letters.synced(ID, sam, { [me.id]: 2 })
+    await flush()
+    expect(letters.delivery(ID, before, [ann, ben, sam])).toMatchObject({
+      joinedAfter: [sam],
+    })
+    expect(letters.delivery(ID, before, [ann, ben, sam]).has).toContain(sam)
   })
 
   it('leaves a letter ahead of its sender’s device log, and takes it once that log is held', async () => {

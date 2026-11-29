@@ -122,6 +122,11 @@ export interface SpaceView {
   readonly members: ReadonlyMap<PeerId, SpaceMember>
   /** Every incarnation a counting tomb ends, as `member/inc`. */
   readonly ended: ReadonlySet<string>
+  /**
+   * The tombs that count, in signature order: signed by a device on `by`'s log before its
+   * removal. A tomb may name an incarnation no `add` in `chain` made.
+   */
+  readonly tombs: readonly SpaceTomb[]
   /** For each member with counting tombs and no live incarnation: device to highest chat seq. */
   readonly cuts: ReadonlyMap<PeerId, ReadonlyMap<PeerId, number>>
 }
@@ -420,6 +425,7 @@ function viewOf(
     checks,
     members,
     ended,
+    tombs: [...tombs].sort(compareTombs),
     cuts: cutsOf(tombs, new Set(members.keys())),
   }
 }

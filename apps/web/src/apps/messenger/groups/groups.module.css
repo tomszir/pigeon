@@ -1,4 +1,4 @@
-/* A group's window and New Group: plain era controls in a column. */
+/* A group's window and New Group: plain era controls in a column, then the chat in panels. */
 
 .dialog,
 .window {
@@ -104,21 +104,40 @@
   display: flex;
   flex-direction: column;
   flex-grow: 1;
-  gap: 4px;
-  min-height: 60px;
-  margin: 0;
-  padding: 6px;
-  overflow: auto;
-  border: 1px solid var(--pg-field-border);
-  background: var(--pg-field);
-  list-style: none;
+  min-height: 120px;
 }
 
-.delivery {
-  display: block;
-  padding-left: 12px;
+/* A chat that can't be written in: its panels a little greyed, behind a still frame. */
+.readOnly {
+  filter: saturate(0.45);
+}
+
+.compose {
+  display: flex;
+  align-items: stretch;
+  gap: 5px;
+}
+
+.send {
+  flex: none;
+}
+
+/* What stands in for the compose box when nothing can be written: an etched, tooltip-pale bar. */
+.readOnlyBar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 5px 8px;
+  border: 1px solid var(--pg-group-border);
+  background: var(--pg-surface);
+  box-shadow: inset 1px 1px var(--pg-panel-highlight);
   color: var(--pg-text-muted);
-  font-size: 11px;
+  line-height: 15px;
+}
+
+.readOnlyBar img {
+  flex: none;
 }
 
 .buttons {

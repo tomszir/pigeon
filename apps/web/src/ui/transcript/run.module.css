@@ -183,3 +183,45 @@
   color: var(--pg-text-faint);
   font-style: italic;
 }
+
+/* A group sender's name over their run, in their colour, and their panels' leading edge in it. */
+.name {
+  margin: 0 0 0 2px;
+  font: var(--pg-type-body-strong);
+  overflow-wrap: anywhere;
+}
+
+.accented {
+  border-left-color: var(--accent);
+}
+
+/* A group mark: a button that opens who has the message, drawn as the bare bitmap. */
+.markButton {
+  display: inline-flex;
+  align-items: center;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+
+.markButton:focus-visible {
+  outline: 1px dotted var(--pg-text);
+  outline-offset: 1px;
+}
+
+/* Who has it, under the panel: a tooltip's pale box in the era's 1px frame. */
+.people {
+  margin: 3px 0 1px;
+  padding: 3px 6px;
+  border: 1px solid var(--pg-menu-border);
+  background: var(--pg-tooltip);
+  color: var(--pg-text);
+  font: var(--pg-type-body);
+  line-height: 14px;
+  list-style: none;
+}
+
+.people[hidden] {
+  display: none;
+}

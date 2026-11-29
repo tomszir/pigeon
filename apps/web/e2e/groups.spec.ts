@@ -1,8 +1,9 @@
-// A group of three over the real internet (#309, #311): Rook befriends Mika and Sam, makes Book
-// Club with both, and each takes the welcome from the official Lighthouses. They chat in the
-// group's rooms over the public relays. Sam closes Pigeon; Rook and Mika write, and their group
-// letters wait for him at his Lighthouses until he opens it again. Then Rook removes Sam, and
-// Mika sees him go.
+// A group of three over the real internet (#309, #311, #313): Rook befriends Mika and Sam, makes
+// Book Club with both, and each takes the welcome from the official Lighthouses. They chat in the
+// group's rooms over the public relays, in panels under each one's name and colour, with a line
+// for each who joined, and see each other typing. Sam closes Pigeon; Rook and Mika write, and
+// their group letters wait for him at his Lighthouses until he opens it again, while Rook's mark
+// says who has his. Then Rook removes Sam, and Mika sees him go, by a line in the chat too.
 import {
   type Browser,
   type BrowserContext,
@@ -75,6 +76,18 @@ async function takeWelcome(page: Page) {
   return page.getByRole('dialog', { name: 'Book Club - Group' })
 }
 
+/** A group window's chat: its panels, and the lines between them. */
+const chatOf = (group: Locator) => group.getByRole('region', { name: 'Chat in Book Club' })
+
+const draftOf = (group: Locator) => group.getByRole('textbox', { name: 'Message to Book Club' })
+
+/** The member colour a sender's name is drawn in over their run: "color: var(--pg-member-3)". */
+const nameColour = (chat: Locator, name: string) =>
+  chat
+    .locator('p', { hasText: new RegExp(`^${name} says:$`) })
+    .first()
+    .getAttribute('style')
+
 /** Clicks Check Now in each Messenger that can, so mail moves without waiting for its schedule. */
 async function checkAll(...pages: Page[]) {
   for (const page of pages) {
@@ -133,24 +146,31 @@ test('three people make a group, write while one is away, and remove one', async
   const mikaMembers = mikaGroup.getByRole('list', { name: 'Members' })
   await expect(mikaMembers.getByRole('listitem')).toHaveCount(3)
 
+  // Who joined, as lines in the chat, from the group's chain.
+  const mikaChat = chatOf(mikaGroup)
+  await expect(mikaChat).toContainText('Rook added you.')
+  await expect(mikaChat).toContainText('Rook added Sam.')
+  await expect(chatOf(rookGroup)).toContainText('You added Mika.')
+
   // The group's rooms: a message from Rook reaches both.
   await expect(async () => {
-    const draft = rookGroup.getByRole('textbox', { name: 'Message' })
-    await draft.fill('Chapter one by Friday')
+    await draftOf(rookGroup).fill('Chapter one by Friday')
     await rookGroup.getByRole('button', { name: 'Send' }).click()
-    await expect(mikaGroup.getByRole('list', { name: 'Chat' })).toContainText(
-      'Chapter one by Friday',
-      { timeout: 20_000 },
-    )
+    await expect(mikaChat).toContainText('Chapter one by Friday', { timeout: 20_000 })
   }).toPass({ timeout: 120_000 })
+  // Under Rook's name, in a colour of his own.
+  await expect(mikaChat.locator('p', { hasText: /^Rook says:$/ }).first()).toBeVisible()
+
+  // Mika starts writing, and Rook sees it live; her draft emptied, it's gone.
+  await expect(async () => {
+    await draftOf(mikaGroup).fill(`I'll bring ${Date.now()}`)
+    await expect(chatOf(rookGroup)).toContainText('Mika is typing...', { timeout: 5_000 })
+  }).toPass({ timeout: 60_000 })
+  await draftOf(mikaGroup).fill('')
+  await expect(chatOf(rookGroup)).not.toContainText('Mika is typing...', { timeout: 20_000 })
 
   // Long enough for everyone's keys and Lighthouses to reach each other by `mail:space`.
-  await expect(samGroup.getByRole('list', { name: 'Chat' })).toContainText(
-    'Chapter one by Friday',
-    {
-      timeout: 120_000,
-    },
-  )
+  await expect(chatOf(samGroup)).toContainText('Chapter one by Friday', { timeout: 120_000 })
   await checkAll(rook, mika, sam)
   await rook.waitForTimeout(10_000)
   await checkAll(rook, mika, sam)
@@ -159,20 +179,25 @@ test('three people make a group, write while one is away, and remove one', async
   // Sam closes Pigeon. Rook and Mika write in the group; what they write waits for Sam by letter.
   await sam.close()
   const write = async (group: Locator, text: string) => {
-    await group.getByRole('textbox', { name: 'Message' }).fill(text)
+    await draftOf(group).fill(text)
     await group.getByRole('button', { name: 'Send' }).click()
-    await expect(group.getByRole('list', { name: 'Chat' })).toContainText(text)
+    await expect(chatOf(group)).toContainText(text)
   }
   await write(rookGroup, "Who's bringing snacks?")
   await write(mikaGroup, 'I will, Sam missed the last one')
-  await expect(rookGroup.getByRole('list', { name: 'Chat' })).toContainText(
-    'I will, Sam missed the last one',
-    { timeout: 60_000 },
-  )
-  // Rook's message says where it went: in a letter for Sam, once Sam's connection is gone.
-  await expect(rookGroup.getByRole('list', { name: 'Chat' })).toContainText('Mailed to Sam.', {
-    timeout: 120_000,
+  await expect(chatOf(rookGroup)).toContainText('I will, Sam missed the last one', {
+    timeout: 60_000,
   })
+  // Rook's message has one mark: it says where it went, in a letter for Sam once Sam's
+  // connection is gone, and opens the list of where it stands with each of them.
+  const mark = chatOf(rookGroup)
+    .getByRole('button', { name: /: who has it$/ })
+    .last()
+  await expect(mark).toHaveAttribute('title', /Mailed to Sam\./, { timeout: 120_000 })
+  await mark.click()
+  await expect(chatOf(rookGroup).getByRole('list', { name: 'Who has it' }).last()).toContainText(
+    'Sam mailed, not received yet',
+  )
 
   // Sam opens Pigeon again and finds both in the group's chat, though nobody wrote them to him live.
   const samBack = await samContext.newPage()
@@ -182,12 +207,21 @@ test('three people make a group, write while one is away, and remove one', async
   await expect(samRow).toBeVisible({ timeout: 60_000 })
   await samRow.dblclick()
   const samAgain = samBack.getByRole('dialog', { name: 'Book Club - Group' })
-  const samChat = samAgain.getByRole('list', { name: 'Chat' })
+  const samChat = chatOf(samAgain)
   await expect(async () => {
     await checkAll(samBack, mika, rook)
     await expect(samChat).toContainText("Who's bringing snacks?", { timeout: 10_000 })
     await expect(samChat).toContainText('I will, Sam missed the last one', { timeout: 10_000 })
   }).toPass({ timeout: 240_000 })
+  // Each under their own name and colour, Sam's own Pigeon working the colours out alike.
+  const [rookColour, mikaColour] = [
+    await nameColour(samChat, 'Rook'),
+    await nameColour(samChat, 'Mika'),
+  ]
+  expect(rookColour).toMatch(/--pg-member-\d/)
+  expect(mikaColour).toMatch(/--pg-member-\d/)
+  expect(rookColour).not.toBe(mikaColour)
+  expect(rookColour).toBe(await nameColour(mikaChat, 'Rook'))
 
   // Rook removes Sam: gone from the list on Rook's side at once, and on Mika's soon after.
   await rookMembers
@@ -202,4 +236,7 @@ test('three people make a group, write while one is away, and remove one', async
     await expect(mikaMembers.getByRole('listitem')).toHaveCount(2, { timeout: 10_000 })
   }).toPass({ timeout: 150_000 })
   await expect(mikaMembers).not.toContainText('Sam')
+  // The chat keeps the line: who removed whom.
+  await expect(mikaChat).toContainText('Rook removed Sam.')
+  await expect(chatOf(rookGroup)).toContainText('You removed Sam.')
 })

@@ -1,18 +1,25 @@
-// Groups in the Messenger (#309, ADR-0067), kept minimal: New Group, and a group's window with
-// who's in it, Add, Remove, Rename, Leave or Close, the notice that someone added you, the hint
-// on the owner's other devices, the check after an owner recovery, and a plain chat with who's
-// typing and, under each of your messages, who has it by letter or room and who it isn't mailed
-// to yet (#311). The chat in Panels is #313.
+// Groups in the Messenger (#309, ADR-0067): New Group, and a group's window with who's in it,
+// Add, Remove, Rename, Leave or Close, the notice that someone added you, the hint on the
+// owner's other devices, the check after an owner recovery, and the chat in #237's panels
+// (#313, group-chat.ts): each member in their colour, a mark on each message of yours that
+// opens who has it (#311), the group's changes as lines, one envelope for letters that came
+// while you were away, and who's typing. A closed group's chat is kept to read.
 import type { PeerId } from '@pigeon/core'
-import { createEffect, createSignal, For, type JSX, on, Show } from 'solid-js'
+import { createEffect, createMemo, createSignal, For, type JSX, on, Show, untrack } from 'solid-js'
+import { literalText } from '../../../ui/access-key/access-key.tsx'
 import { Button } from '../../../ui/button/button.tsx'
 import { Check } from '../../../ui/check/check.tsx'
+import { classes } from '../../../ui/classes/classes.ts'
+import { tango } from '../../../ui/icons/icons.ts'
 import { Select } from '../../../ui/select/select.tsx'
 import { TextField } from '../../../ui/text-field/text-field.tsx'
-import { clockTime } from '../live-conversation/clock-text.ts'
-import type { GroupDelivery } from '../service/group-letters.ts'
-import { authorOf, type GroupError, type GroupView } from '../service/group-spaces.ts'
+import type { TranscriptEntry } from '../../../ui/transcript/entries.ts'
+import { Transcript } from '../../../ui/transcript/transcript.tsx'
+import { FriendAvatar } from '../friend-avatar/friend-avatar.tsx'
+import { letterSections, readAtOpen } from '../live-conversation/panels.ts'
+import type { GroupError, GroupView } from '../service/group-spaces.ts'
 import type { Messenger } from '../service/messenger.ts'
+import { groupChat, memberColours, typingText } from './group-chat.ts'
 import styles from './groups.module.css'
 
 /** What a change that didn't go through says. */
@@ -89,7 +96,7 @@ export function NewGroup(props: {
           <For each={friends()} fallback={<p class={styles.note}>Add a friend first.</p>}>
             {(view) => (
               <Check
-                label={view.name}
+                label={literalText(view.name)}
                 checked={picked().has(view.id)}
                 onChange={(on) => {
                   const next = new Set(picked())
@@ -116,46 +123,6 @@ export function NewGroup(props: {
   )
 }
 
-/** Who wrote a message, by the device that signed it. */
-const authorName = (view: GroupView, author: PeerId) =>
-  authorOf(view, author)?.name ?? 'Someone who left'
-
-/** "Ann", "Ann and Ben", "Ann, Ben and Cat". */
-export function namesText(names: readonly string[]): string {
-  if (names.length <= 1) return names[0] ?? ''
-  return `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`
-}
-
-/**
- * What a message of yours says of its way: who has it, who it's mailed to, who it isn't mailed
- * to yet, and who joined after it was written. Nothing once everyone has it.
- */
-export function deliveryText(view: GroupView, delivery: GroupDelivery | undefined): string {
-  if (delivery === undefined) return ''
-  if (delivery.sealing === true) return 'Sealing a letter...'
-  const name = (id: PeerId) => view.members.find((member) => member.id === id)?.name ?? 'Someone'
-  const others = view.members.filter((member) => !member.you)
-  const lines: string[] = []
-  if (others.length > 0 && delivery.has.length === others.length) return 'Everyone has it.'
-  if (delivery.has.length > 0)
-    lines.push(
-      `${namesText(delivery.has.map(name))} ${delivery.has.length === 1 ? 'has' : 'have'} it.`,
-    )
-  if (delivery.mailed.length > 0) lines.push(`Mailed to ${namesText(delivery.mailed.map(name))}.`)
-  if (delivery.notMailed.length > 0)
-    lines.push(`Not mailed to ${namesText(delivery.notMailed.map(name))} yet.`)
-  if (delivery.joinedAfter.length > 0)
-    lines.push(`Written before ${namesText(delivery.joinedAfter.map(name))} joined.`)
-  return lines.join(' ')
-}
-
-/** "Ann is typing...", "Ann and Ben are typing...". */
-export function typingText(view: GroupView): string {
-  const names = view.members.filter((member) => member.typing === true).map((one) => one.name)
-  if (names.length === 0) return ''
-  return `${namesText(names)} ${names.length === 1 ? 'is' : 'are'} typing...`
-}
-
 /** A member's presence, when it's other than online. */
 const presenceText = (status: string | undefined) =>
   status === 'away' ? ' (away)' : status === 'busy' ? ' (busy)' : ''
@@ -172,7 +139,7 @@ function Review(props: { messenger: Messenger; view: GroupView }) {
         <For each={props.view.review ?? []}>
           {(added) => (
             <Check
-              label={`${added.name}, added ${shortDate(added.at)}`}
+              label={`${literalText(added.name)}, added ${shortDate(added.at)}`}
               checked={!out().has(added.id)}
               onChange={(on) => {
                 const next = new Set(out())
@@ -220,6 +187,49 @@ export function GroupWindow(props: { messenger: Messenger; id: string; onClose: 
     setDraft('')
     props.messenger.typingGroup(props.id, false)
     void props.messenger.sendGroup(props.id, text)
+  }
+  // What was read when the window opened, so letters that came while you were away stay in
+  // their envelope while it's open.
+  const readBefore = untrack(() => {
+    const opened = view()
+    return opened === undefined ? new Set<string>() : readAtOpen(opened, props.messenger.isMine)
+  })
+  const entries = createMemo((): readonly TranscriptEntry[] => {
+    const current = view()
+    if (current === undefined) return []
+    const chat = letterSections(
+      groupChat(current, {
+        self: props.messenger.self,
+        selfName: props.messenger.profile().handle,
+        isMine: props.messenger.isMine,
+        deliveryOf: (entry) => props.messenger.groupDelivery(props.id, entry),
+      }),
+      readBefore,
+    )
+    const typing = typingText(current)
+    return typing === '' ? chat : [...chat, { kind: 'typing', id: 'typing', text: typing }]
+  })
+  const colours = createMemo(() => {
+    const current = view()
+    return current === undefined ? new Map<PeerId, string>() : memberColours(current)
+  })
+  // A member's bird beside their runs; the group's own icon for a letter from several people.
+  const bird = (author?: string) =>
+    author === undefined ? (
+      <img src={tango('network-workgroup', 32)} width={32} height={32} alt="" />
+    ) : (
+      <FriendAvatar messenger={props.messenger} id={author} name="" size={32} decorative />
+    )
+  /** Why nothing can be written here, in place of the compose box. */
+  const readOnlyText = (current: GroupView) => {
+    if (current.status === 'closed')
+      return 'This group is closed. Its chat stays here to read, and nobody can write in it.'
+    if (!current.live) return "You're no longer in this group. Its chat stays here to read."
+    if (current.review !== undefined)
+      return 'Check everyone in it above to open the group again. You can write once it opens.'
+    if (current.status === 'waiting')
+      return `Waiting for ${current.isOwner ? 'your' : `${current.ownerName}'s`} new device. You can write again once it opens the group.`
+    return "You can't write in this group from this device yet."
   }
   // A message that comes while the window is open is read.
   createEffect(
@@ -277,7 +287,7 @@ export function GroupWindow(props: { messenger: Messenger; id: string; onClose: 
                 <li class={styles.member}>
                   <span class={member.online ? styles.online : styles.offline} aria-hidden="true" />
                   <span class={styles.memberName}>
-                    {member.name}
+                    <span style={{ color: colours().get(member.id) }}>{member.name}</span>
                     {member.owner ? ' (owner)' : ''}
                     {member.you ? ' (you)' : ''}
                     {presenceText(member.presence?.status)}
@@ -344,39 +354,23 @@ export function GroupWindow(props: { messenger: Messenger; id: string; onClose: 
             </Show>
           </Show>
           <Show when={error()}>{(text) => <p class={styles.error}>{text()}</p>}</Show>
-          <ol class={styles.chat} aria-label="Chat">
-            <For each={current().log.entries}>
-              {(entry) => (
-                <li>
-                  <span class={styles.note}>{clockTime(entry.at)}</span>{' '}
-                  <strong>
-                    {props.messenger.isMine(entry.author)
-                      ? 'You'
-                      : authorName(current(), entry.author)}
-                    :
-                  </strong>{' '}
-                  <span data-selectable>{entry.text}</span>
-                  <Show
-                    when={
-                      entry.author === props.messenger.device &&
-                      deliveryText(current(), props.messenger.groupDelivery(props.id, entry))
-                    }
-                  >
-                    {(text) => <span class={styles.delivery}>{text()}</span>}
-                  </Show>
-                </li>
-              )}
-            </For>
-          </ol>
-          <p class={styles.note} aria-live="polite">
-            {typingText(current())}
-          </p>
-          <Show when={current().canChat}>
-            <div class={styles.row}>
+          <div class={classes(styles.chat, !current().canChat && styles.readOnly)}>
+            <Transcript label={`Chat in ${current().name}`} entries={entries()} bird={bird} />
+          </div>
+          <Show
+            when={current().canChat}
+            fallback={
+              <p class={styles.readOnlyBar} role="status">
+                <img src={tango('dialog-information', 16)} width={16} height={16} alt="" />
+                {readOnlyText(current())}
+              </p>
+            }
+          >
+            <div class={styles.compose}>
               <TextField
-                label="Message"
+                label={`Message to ${literalText(current().name)}`}
                 labelHidden
-                rows={2}
+                rows={3}
                 value={draft()}
                 onInput={(text) => {
                   setDraft(text)
@@ -385,7 +379,7 @@ export function GroupWindow(props: { messenger: Messenger; id: string; onClose: 
                 onSubmit={send}
                 class={styles.grow}
               />
-              <Button label="&Send" onClick={send} />
+              <Button label="&Send" isDefault onClick={send} class={styles.send} />
             </div>
           </Show>
           <div class={styles.buttons}>
