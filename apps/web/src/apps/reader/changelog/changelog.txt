@@ -4,6 +4,26 @@
      `---'       version, newest first
 ==============================================
 
+0.9.0, 29 November 2026
+----------------------------------------------
+  * Mail:space, Lighthouse statements and
+    space cards (#307).
+  * Cap push tag prints per range and /48
+    (#326).
+  * Bells on letters and invites (#310).
+  * Push subscriptions, bells relayed as
+    pushes (#308).
+  * Space chain and tombs (#305).
+  * Push while Pigeon is closed (#312).
+  * Space rooms and multi-member space session
+    (#309).
+  * Group spaces in the Messenger (#309).
+  * Group letters and receipts (#311).
+  * Group chat in Panels format (#313).
+  * Push for group letters (#314).
+  * Match group windows to chats and refine
+    push copy.
+
 0.8.10, 28 November 2026
 ----------------------------------------------
   * Let a farewell win over a friend back by
