@@ -3,18 +3,18 @@ test: apps/web src/app/push-registration.test.ts
 expect: asks the browser before anything is awaited
 
 diff --git i/apps/web/src/apps/messenger/service/push.ts w/apps/web/src/apps/messenger/service/push.ts
-index 601c9f6..3e9e909 100644
+index c3377d1..33831dd 100644
 --- i/apps/web/src/apps/messenger/service/push.ts
 +++ w/apps/web/src/apps/messenger/service/push.ts
-@@ -245,10 +245,9 @@ export function createPush(deps: PushDeps): Push {
+@@ -299,10 +299,9 @@ export function createPush(deps: PushDeps): Push {
      turnOn() {
        if (state().phase !== 'off' || !deps.allowed()) return Promise.resolve()
        // Asked before anything is awaited: Safari asks only in answer to a tap.
--      const asked = device.ask()
+-      const answer = device.ask()
        return serial(async () => {
          await apply({ type: 'turn-on' })
--        await apply({ type: 'answered', granted: await asked })
+-        await apply({ type: 'answered', granted: await answer })
 +        await apply({ type: 'answered', granted: await device.ask() })
-       })
-     },
-     turnOff: () => serial(() => apply({ type: 'turn-off' })),
+         // The first subscription failed: off, as if never turned on.
+         if (state().phase === 'renewing' && state().fresh === true)
+           await apply({ type: 'turn-off' })
