@@ -134,7 +134,10 @@ test('three people make a group, write while one is away, and remove one', async
   }
   await newGroup.getByRole('button', { name: 'Create' }).click()
   const rookGroup = rook.getByRole('dialog', { name: 'Book Club - Group' })
+  // Who's in it is in a drawer the toolbar's Members opens, closed while the chat fills the window.
   const rookMembers = rookGroup.getByRole('list', { name: 'Members' })
+  await expect(rookMembers).toHaveCount(0)
+  await rookGroup.getByRole('button', { name: 'Members', exact: true }).click()
   await expect(rookMembers.getByRole('listitem')).toHaveCount(3)
 
   // Added, not asked: each takes the welcome by mail, and is told who added them.
@@ -143,8 +146,11 @@ test('three people make a group, write while one is away, and remove one', async
   await mikaGroup.getByRole('button', { name: 'OK' }).click()
   const samGroup = await takeWelcome(sam)
   await expect(samGroup).toContainText('Rook added you to Book Club.')
+  await mikaGroup.getByRole('button', { name: 'Members', exact: true }).click()
   const mikaMembers = mikaGroup.getByRole('list', { name: 'Members' })
   await expect(mikaMembers.getByRole('listitem')).toHaveCount(3)
+  // Leaving is in Actions, behind a window that asks first, never beside Send.
+  await expect(mikaGroup.getByRole('button', { name: /Leave|Close group/ })).toHaveCount(0)
 
   // Who joined, as lines in the chat, from the group's chain.
   const mikaChat = chatOf(mikaGroup)
@@ -155,7 +161,7 @@ test('three people make a group, write while one is away, and remove one', async
   // The group's rooms: a message from Rook reaches both.
   await expect(async () => {
     await draftOf(rookGroup).fill('Chapter one by Friday')
-    await rookGroup.getByRole('button', { name: 'Send' }).click()
+    await rookGroup.getByRole('button', { name: 'Send', exact: true }).click()
     await expect(mikaChat).toContainText('Chapter one by Friday', { timeout: 20_000 })
   }).toPass({ timeout: 120_000 })
   // Under Rook's name, in a colour of his own.
@@ -180,7 +186,7 @@ test('three people make a group, write while one is away, and remove one', async
   await sam.close()
   const write = async (group: Locator, text: string) => {
     await draftOf(group).fill(text)
-    await group.getByRole('button', { name: 'Send' }).click()
+    await group.getByRole('button', { name: 'Send', exact: true }).click()
     await expect(chatOf(group)).toContainText(text)
   }
   await write(rookGroup, "Who's bringing snacks?")

@@ -248,6 +248,14 @@ Unread messages from a friend that came by letter are one panel when the chat op
 - Its row in While You Were Away says "By letter, through Loft".
 - There's no Seal Letter. A message to an offline friend goes by letter by itself, and their chat's status bar says what you write waits at their Lighthouses.
 
+A group's window is laid out as a friend's conversation is (`apps/messenger/groups/`):
+
+- The same menus: File (Close), Edit (Clear my draft), Actions, Tools (Font..., greyed) and Help. Actions has Members..., Add Friend... and Rename Group... (on the device that writes your list), Mute... or Unmute, then Leave Group... or, for its owner, Close Group....
+- Leave Group and Close Group ask first, in a warning box of their own, and never sit by Send. Rename and Mute are small windows too, Mute with Mute Friend's choices. A group's row in the buddy list has a right-click menu with the same.
+- The toolbar has Members, which opens who's in it (with Remove, and Add on the device that writes your list) in a drawer over the chat, closed when the window opens, and Invite, which opens it on its friend picker. Send Files sits greyed on the desktop.
+- The "To:" line is the group's name and how many are in it, beside the group's icon in a 32px display-picture frame with a dot lit while anyone else is online. Under it, "2 online, encrypted" in green, or "offline".
+- The notice that someone added you and the check after an owner recovery sit over the chat, only while they apply. The status bar says how messages travel ("Messages go straight to who's here and wait as letters for the rest.").
+
 A group's chat (`apps/messenger/groups/`, #313) is the same panels:
 
 - Each member's run has their name over it, bold, in their own colour, which also draws their panels' left edge. The colours are `--pg-member-0` to `--pg-member-7`, each 5:1 or better on the chat area, a friend's panel and a tooltip.
@@ -270,6 +278,7 @@ A group's chat (`apps/messenger/groups/`, #313) is the same panels:
 The buddy list:
 
 - Each friend's last message sits under their name (yours as "You: ..."), bold while unread, or "typing..." in green.
+- A group's row has the group's icon in the frame a friend's bird has, with the same dot, and "Ren is typing..." under its name while someone is.
 - A column at the row's end shows when the last message was ("21:03" today, "Mon" this week, "Nov 3" before), with the unread count as an orange badge under it, so a badge never moves the time.
 - Friends with the latest chat come first in each group.
 - Asked, Not Added Yet: people you asked through their invite link, with an empty dashed frame where their bird will be, until they add you. Opening one shows Add a Friend's Have an Invite? tab.

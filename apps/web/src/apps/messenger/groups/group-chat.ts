@@ -7,6 +7,7 @@ import type { LogEntry, PeerId } from '@pigeon/core'
 import type { MarkPerson, MessageEntry, TranscriptEntry } from '../../../ui/transcript/entries.ts'
 import { clockTime, dayLabel, fullTime, sameDay } from '../live-conversation/clock-text.ts'
 import { showsMark, type Way } from '../live-conversation/panels.ts'
+import { MUTED_FOREVER } from '../service/friends.ts'
 import type { GroupDelivery } from '../service/group-letters.ts'
 import { authorOf, type GroupEvent, type GroupView } from '../service/group-spaces.ts'
 
@@ -15,6 +16,10 @@ export function namesText(names: readonly string[]): string {
   if (names.length <= 1) return names[0] ?? ''
   return `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`
 }
+
+/** Muted now: until a time still to come, or until you unmute it. */
+export const groupMuted = (view: Pick<GroupView, 'mutedUntil'>, now: number): boolean =>
+  view.mutedUntil !== undefined && (view.mutedUntil === MUTED_FOREVER || view.mutedUntil > now)
 
 /** How many member colours there are: `--pg-member-0` to `--pg-member-7` in tokens.css. */
 export const MEMBER_COLOURS = 8
