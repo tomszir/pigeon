@@ -1,0 +1,21 @@
+defect: a receipt under a group's tags says its named sender has the letter, from any device, whether or not the letter to them waited on it
+test: apps/web src/apps/messenger/service/mailbox.test.ts
+expect: only from a device their letter waited on
+
+diff --git a/apps/web/src/apps/messenger/service/mailbox.ts b/apps/web/src/apps/messenger/service/mailbox.ts
+index ff97e00..1ecd61d 100644
+--- a/apps/web/src/apps/messenger/service/mailbox.ts
++++ b/apps/web/src/apps/messenger/service/mailbox.ts
+@@ -687,10 +687,8 @@ export function createMailbox(deps: MailboxDeps): Mailbox {
+             // A receipt that ends a wait is news, as a letter is; one again, or for nothing, isn't.
+             // Only one from a device the letter to its sender waited on says they have it: under
+             // a group's tags, a member could otherwise say so of another.
+-            if (heard !== 'none') {
+-              answered?.()
+-              deps.onReceipt?.(letter.sender, `${body.for}`, letter.from)
+-            }
++            if (heard !== 'none') answered?.()
++            if (fresh) deps.onReceipt?.(letter.sender, `${body.for}`, letter.from)
+             taken[key] = at
+           } else {
+             const counted = taken[key] !== undefined || (await take(source, letter, lighthouseOf))

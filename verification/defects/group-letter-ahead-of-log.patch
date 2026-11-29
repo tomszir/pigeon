@@ -3,12 +3,12 @@ test: apps/web src/apps/messenger/service/group-letters.test.ts
 expect: is left untaken while it names a newer device log
 
 diff --git a/apps/web/src/apps/messenger/service/group-spaces.ts b/apps/web/src/apps/messenger/service/group-spaces.ts
-index a7e422a..3113295 100644
+index b932fb3..54e3b7c 100644
 --- a/apps/web/src/apps/messenger/service/group-spaces.ts
 +++ b/apps/web/src/apps/messenger/service/group-spaces.ts
-@@ -1589,7 +1589,7 @@ export async function createGroupSpaces(deps: GroupDeps) {
-       if (!isLive(group) || letter.sender === self || letter.from === signer.id) return 'drop'
-       if (!rootsOf(group).has(letter.sender)) return 'drop'
+@@ -1634,7 +1634,7 @@ export async function createGroupSpaces(deps: GroupDeps) {
+         return 'wait'
+       }
        const log = group.held.logs.get(letter.sender)
 -      if (log === undefined || newerHead(letter.head, deviceLogHead(log))) {
 +      if (log === undefined) {

@@ -3,16 +3,18 @@ test: apps/web src/apps/messenger/service/group-letters.model.test.ts
 expect: only live members' active devices can open a letter
 
 diff --git a/apps/web/src/apps/messenger/service/group-letters.ts b/apps/web/src/apps/messenger/service/group-letters.ts
-index a1af0b1..37f74b0 100644
+index ac2f798..209688b 100644
 --- a/apps/web/src/apps/messenger/service/group-letters.ts
 +++ b/apps/web/src/apps/messenger/service/group-letters.ts
-@@ -158,7 +158,8 @@ export function groupLetterReput(
-   member: PeerId,
+@@ -168,8 +168,9 @@ export function groupLetterReput(
+   list: ListHead | undefined,
  ): readonly PeerId[] | 'wait' {
    if (view.status === 'waiting') return 'wait'
+-  if (list === undefined || !listHolds(view, list, member)) return []
 -  return groupLetterRecipients(view, held, me).get(member) ?? []
++  if (list === undefined) return []
 +  const log = held.logs.get(member)
 +  return log === undefined ? [] : [...deviceState(log).active.keys()].filter((d) => d !== me.device)
  }
  
- // --- What this device keeps -----------------------------------------------------------------
+ /** Whether `list` is in the chain that counts, at or after `member`'s newest live `add`. */
