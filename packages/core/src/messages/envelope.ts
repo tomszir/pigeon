@@ -10,6 +10,7 @@ import { isPeerId, type PeerId } from '../identity/identity.ts'
 import { isLighthouseAddress, type LighthouseAddress } from '../lighthouse/address.ts'
 import { isSealingKey, type SealingKey } from '../mail/mail.ts'
 import { err, ok, type Result } from '../result/result.ts'
+import { readSpaceState, readSpaceSummary, type SpaceSummary } from '../spaces/space-summary.ts'
 import { isFingerprint } from '../transport/transport.ts'
 
 export const MAX_MESSAGE_BYTES: number = 64 * 1024
@@ -122,6 +123,24 @@ export type Body =
   /** Between your own devices only: shared-log entries, each checked on its own as it's taken. */
   | { readonly type: 'sync-entries'; readonly entries: readonly Json[] }
   | { readonly type: 'log-entries'; readonly entries: readonly LogEntry[] }
+  /**
+   * In a space room (ADR-0067): what this member device holds of the group's chain, tombs, logs
+   * and books, so the other sends what it lacks as `space-state`.
+   */
+  | { readonly type: 'space-summary'; readonly summary: SpaceSummary }
+  /**
+   * In a space room: the body fields of `mail:space` without `secret` or `pad`. Each item counts
+   * only by its own signature, never by who sent it.
+   */
+  | {
+      readonly type: 'space-state'
+      readonly space: string
+      readonly summary: SpaceSummary
+      readonly chain: readonly Json[]
+      readonly tombs: readonly Json[]
+      readonly logs: readonly DeviceLog[]
+      readonly books: Readonly<Record<PeerId, Json>>
+    }
   /**
    * Opening a live code (pairing/handshake.ts): which secret this side holds, `code` or `link`,
    * and its SPAKE2 message. The room says whether it's an invite or a device link.
@@ -269,6 +288,10 @@ const BODY_CHECKS: Readonly<Record<BodyType, (body: Fields) => boolean>> = {
   'log-sync': (b) => isSummary(b['have']),
   'log-entries': (b) => Array.isArray(b['entries']) && b['entries'].every(isLogEntry),
   'sync-summary': (b) => isPlainObject(b['summary']),
+  'space-summary': (b) =>
+    Object.keys(b).length === 2 && readSpaceSummary(b['summary']) !== undefined,
+  // Exactly the shared fields of `mail:space`: a `secret` or a `pad` makes it malformed.
+  'space-state': ({ type: _, ...rest }) => readSpaceState(rest) !== undefined,
   // Each entry is read on its own where it's taken, so one that doesn't hold never stops the rest.
   'sync-entries': (b) =>
     Array.isArray(b['entries']) &&

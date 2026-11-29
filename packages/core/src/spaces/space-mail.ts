@@ -31,7 +31,7 @@ import {
 import { base32DecodeExact, base32Encode, base64Decode, bytesEqual } from '../encoding/bytes.ts'
 import { canonicalBytes, canonicalJson, type Json } from '../encoding/canonical.ts'
 import type { Crypto } from '../identity/crypto.ts'
-import { isPeerId, type PeerId } from '../identity/identity.ts'
+import type { PeerId } from '../identity/identity.ts'
 import { type LogHead, type SealingKey, verifySealingKey } from '../mail/mail.ts'
 import { type LighthouseStatement, newerStatement, statementCounts } from './lighthouses.ts'
 import {
@@ -49,13 +49,23 @@ import {
   isSpaceId,
   isSpaceTomb,
   MAX_SPACE_ENTRIES,
-  MAX_TOMB_DEVICES,
   SPACE_SECRET_BYTES,
   type SpaceEntry,
   type SpaceTomb,
   sigKey,
   spaceIdOf,
 } from './space-entry.ts'
+import {
+  MAX_BODY_TOMBS,
+  MAX_BOOK_KEYS,
+  MAX_SPACE_LOGS,
+  type MemberSummary,
+  readSpaceBooks,
+  readSpaceSummary,
+  SPACE_STATE_FIELDS,
+  type SpaceBooksIn,
+  type SpaceSummary,
+} from './space-summary.ts'
 
 /** The kind of mail a space's member devices pass each other their state in. */
 export const SPACE_MAIL_KIND = 'space'
@@ -67,12 +77,6 @@ export const SPACE_LETTER_BYTES: number = (SPACE_PADS.at(-1) as number) - 16
 export const SPACE_MAIL_WAIT_MS = 5000
 /** Letters one device sends for one space in a UTC day at most. */
 export const SPACE_LETTERS_PER_DAY = 50
-/** Device logs, and books, one body or one device holds for a space. */
-export const MAX_SPACE_LOGS = 64
-/** Sealing keys one member's book holds, one per device. */
-export const MAX_BOOK_KEYS: number = MAX_TOMB_DEVICES
-/** Tombs one body carries. */
-export const MAX_BODY_TOMBS = 2000
 /** Letters of a welcome not yet showing this identity in, kept to fetch again with the rest. */
 export const MAX_WELCOME_PAGES = 16
 
@@ -96,35 +100,6 @@ export interface SpaceHeld {
   readonly books: ReadonlyMap<PeerId, SpaceBook>
   /** Each `gen` this device holds the secret for, checked against the chain. */
   readonly secrets: ReadonlyMap<number, Uint8Array>
-}
-
-/** Where a chain stands: its last entry. */
-export interface SpaceHead {
-  readonly epoch: number
-  readonly seq: number
-  readonly sig: string
-}
-
-/** What a summary says of one identity whose log is held. */
-export interface MemberSummary {
-  /** Its device-log head. */
-  readonly epoch: number
-  readonly seq: number
-  /** Digests of its device log and its book, "" for none. */
-  readonly log: string
-  readonly book: string
-}
-
-/** What a device holds, as `mail:space` says it. */
-export interface SpaceSummary {
-  /** The head of the chain it passes on, null for none. */
-  readonly head: SpaceHead | null
-  /** Per signing identity, a digest of the tombs it holds from them. */
-  readonly tombs: Readonly<Record<PeerId, string>>
-  /** Per identity whose device log it holds. */
-  readonly members: Readonly<Record<PeerId, MemberSummary>>
-  /** The newest `gen` it holds the secret for, -1 for none. */
-  readonly gen: number
 }
 
 /** A device-log head as letters name it: the newest epoch, and its entries. */
@@ -220,35 +195,6 @@ const hasOnly = (value: Record<string, unknown>, required: string[], optional: s
   Object.keys(value).every((field) => required.includes(field) || optional.includes(field))
 const isCount = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
-const isDigest = (value: unknown): value is string =>
-  typeof value === 'string' && value.length <= 64 && (value === '' || base32DecodeExact(value).ok)
-const isSig = (value: unknown): value is string =>
-  typeof value === 'string' && value !== '' && value.length <= 256 && base32DecodeExact(value).ok
-
-/** A summary as it arrives: undefined unless every field is as `summarizeSpace` writes it. */
-export function readSpaceSummary(value: unknown): SpaceSummary | undefined {
-  if (!isRecord(value) || !hasOnly(value, ['head', 'tombs', 'members', 'gen'])) return undefined
-  const { head, tombs, members, gen } = value
-  if (head !== null) {
-    if (!isRecord(head) || !hasOnly(head, ['epoch', 'seq', 'sig'])) return undefined
-    if (!isCount(head['epoch']) || !isCount(head['seq']) || !isSig(head['sig'])) return undefined
-    if (head['seq'] < 1 || head['seq'] > MAX_SPACE_ENTRIES) return undefined
-  }
-  if (!isRecord(tombs) || !isRecord(members)) return undefined
-  const tombList = Object.entries(tombs)
-  const memberList = Object.entries(members)
-  if (tombList.length > MAX_SPACE_LOGS || memberList.length > MAX_SPACE_LOGS) return undefined
-  if (!tombList.every(([by, value]) => isPeerId(by) && isDigest(value) && value !== ''))
-    return undefined
-  for (const [identity, member] of memberList) {
-    if (!isPeerId(identity) || !isRecord(member)) return undefined
-    if (!hasOnly(member, ['epoch', 'seq', 'log', 'book'])) return undefined
-    if (!isCount(member['epoch']) || !isCount(member['seq'])) return undefined
-    if (!isDigest(member['log']) || !isDigest(member['book'])) return undefined
-  }
-  if (typeof gen !== 'number' || !Number.isSafeInteger(gen) || gen < -1) return undefined
-  return value as unknown as SpaceSummary
-}
 
 /** What a device keeps about another member device, to decide what to mail it. */
 export interface SpacePeer {
@@ -620,32 +566,11 @@ export interface SpaceParts {
   readonly chain: readonly unknown[]
   readonly tombs: readonly unknown[]
   readonly logs: readonly DeviceLog[]
-  readonly books: ReadonlyMap<
-    PeerId,
-    { readonly keys: readonly unknown[]; readonly lighthouses?: unknown }
-  >
+  readonly books: SpaceBooksIn
   readonly secret?: { readonly gen: number; readonly secret: Uint8Array }
 }
 
-const BODY_FIELDS = ['space', 'summary', 'chain', 'tombs', 'logs', 'books']
-
-export function readSpaceBooks(value: unknown): SpaceParts['books'] | undefined {
-  if (!isRecord(value)) return undefined
-  const out = new Map<PeerId, { keys: readonly unknown[]; lighthouses?: unknown }>()
-  const list = Object.entries(value)
-  if (list.length > MAX_SPACE_LOGS) return undefined
-  for (const [identity, book] of list) {
-    if (!isPeerId(identity) || !isRecord(book) || !hasOnly(book, ['keys'], ['lighthouses']))
-      return undefined
-    const keys = book['keys']
-    if (!Array.isArray(keys) || keys.length > MAX_BOOK_KEYS) return undefined
-    out.set(identity, {
-      keys,
-      ...(book['lighthouses'] === undefined ? {} : { lighthouses: book['lighthouses'] }),
-    })
-  }
-  return out
-}
+const BODY_FIELDS = [...SPACE_STATE_FIELDS]
 
 export function readSpaceSecret(value: unknown): SpaceParts['secret'] | 'malformed' | undefined {
   if (value === undefined) return undefined

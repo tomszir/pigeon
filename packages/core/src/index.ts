@@ -451,22 +451,18 @@ export {
   spaceIdOf,
 } from './spaces/space-entry.ts'
 export type {
-  MemberSummary,
   SpaceBook,
-  SpaceHead,
   SpaceHeld,
   SpaceLetter,
   SpaceMailIn,
   SpacePeer,
   SpacePlanOptions,
   SpaceSelf,
-  SpaceSummary,
   SpaceTaken,
 } from './spaces/space-mail.ts'
 export {
   deviceLogHead,
   heardSpace,
-  MAX_BOOK_KEYS,
   MAX_WELCOME_PAGES,
   mergeSpaceLog,
   padSpaceBody,
@@ -474,7 +470,6 @@ export {
   planSpaceMail,
   putBook,
   readSpaceMailBody,
-  readSpaceSummary,
   SPACE_LETTER_BYTES,
   SPACE_LETTERS_PER_DAY,
   SPACE_MAIL_KIND,
@@ -486,6 +481,32 @@ export {
   summarizeSpace,
   takeSpaceMail,
 } from './spaces/space-mail.ts'
+export { spaceChat, spaceRoomsAt } from './spaces/space-rooms.ts'
+export type {
+  SpaceAccepted,
+  SpacePresence,
+  SpaceSession,
+  SpaceSessionEvent,
+  SpaceSessionOptions,
+  SpaceStateBody,
+} from './spaces/space-session.ts'
+export { SPACE_BATCH_BYTES, startSpaceSession } from './spaces/space-session.ts'
+export type {
+  MemberSummary,
+  SpaceBooksIn,
+  SpaceHead,
+  SpaceStateParts,
+  SpaceSummary,
+} from './spaces/space-summary.ts'
+export {
+  MAX_BODY_TOMBS,
+  MAX_BOOK_KEYS,
+  MAX_SPACE_LOGS,
+  readSpaceBooks,
+  readSpaceState,
+  readSpaceSummary,
+  SPACE_STATE_FIELDS,
+} from './spaces/space-summary.ts'
 export type {
   ChannelBinding,
   ConnectionId,

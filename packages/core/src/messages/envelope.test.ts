@@ -66,6 +66,56 @@ describe('envelopes', () => {
     }
   })
 
+  it('takes a space room’s summary and state in one shape only, never with a secret', async () => {
+    const space = `${'a'.repeat(25)}q`
+    const summary = {
+      head: { epoch: 0, seq: 2, sig: 'aaaa' },
+      tombs: { [rook.id]: 'aaaa' },
+      members: { [rook.id]: { epoch: 0, seq: 0, log: 'aaaa', book: '' } },
+      gen: 0,
+    }
+    const state = {
+      type: 'space-state',
+      space,
+      summary,
+      chain: [{ any: 'entry' }],
+      tombs: [],
+      logs: [{ identity: rook.id, entries: [] }],
+      books: { [rook.id]: { keys: [] } },
+    }
+    for (const body of [{ type: 'space-summary', summary }, state]) {
+      const bytes = await sealEnvelope(rook, 'space:x', 1, body as never)
+      expect(await openEnvelope(fakeCrypto, 'space:x', bytes)).toEqual({
+        ok: true,
+        value: { v: 1, from: rook.id, room: 'space:x', at: 1, body },
+      })
+    }
+    const refused = [
+      { type: 'space-summary', summary, extra: 1 },
+      { type: 'space-summary', summary: { ...summary, gen: -2 } },
+      { type: 'space-summary' },
+      { ...state, secret: { gen: 0, secret: 'a'.repeat(52) } },
+      { ...state, pad: '  ' },
+      { ...state, extra: 1 },
+      { ...state, space: 'not a space' },
+      { ...state, summary: { ...summary, head: { epoch: 0, seq: 0, sig: 'aaaa' } } },
+      { ...state, logs: [{ not: 'a device log' }] },
+      { ...state, tombs: Array.from({ length: 2001 }, () => 0) },
+      { ...state, books: { [rook.id]: { keys: [], extra: 1 } } },
+      (({ books: _, ...rest }) => rest)(state),
+    ]
+    for (const body of refused) {
+      const bytes = await sealEnvelope(rook, 'space:x', 1, body as never)
+      expect(
+        await openEnvelope(fakeCrypto, 'space:x', bytes),
+        JSON.stringify(body).slice(0, 80),
+      ).toEqual({
+        ok: false,
+        error: 'malformed',
+      })
+    }
+  })
+
   it('refuses an envelope replayed into another room', async () => {
     const bytes = await sealEnvelope(rook, 'pair:x', 0, { type: 'buzz' })
     expect(await openEnvelope(fakeCrypto, 'pair:y', bytes)).toEqual({
