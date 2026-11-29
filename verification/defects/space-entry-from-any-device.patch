@@ -3,10 +3,10 @@ test: packages/core src/spaces/space.test.ts
 expect: takes entries only from the writer of their own epoch
 
 diff --git a/packages/core/src/spaces/space.ts b/packages/core/src/spaces/space.ts
-index d376d14..d4fa967 100644
+index 6eaef87..e92faa6 100644
 --- a/packages/core/src/spaces/space.ts
 +++ b/packages/core/src/spaces/space.ts
-@@ -117,6 +117,12 @@ export const emptySpace = (space: string, owner: PeerId): Space => ({
+@@ -133,6 +133,12 @@ export const emptySpace = (space: string, owner: PeerId): Space => ({
    tombs: [],
  })
  
@@ -19,7 +19,7 @@ index d376d14..d4fa967 100644
  /** Who writes each epoch of the owner's log this device holds. */
  function epochWriters(log: DeviceLog): ReadonlyMap<number, PeerId> {
    const out = new Map<number, PeerId>()
-@@ -172,7 +178,7 @@ async function readTree(crypto: Crypto, space: Space, log: DeviceLog | undefined
+@@ -188,7 +194,7 @@ async function readTree(crypto: Crypto, space: Space, log: DeviceLog | undefined
      const key = sigKey(entry.sig)
      const prev = entry.prev === '' ? '' : sigKey(entry.prev)
      if (writer === undefined || key === undefined || prev === undefined || nodes.has(key)) continue
@@ -28,9 +28,9 @@ index d376d14..d4fa967 100644
      nodes.set(key, { entry, key, prev, children: [], valid: false, reach: new Set() })
    }
    const roots: Node[] = []
-@@ -408,7 +414,7 @@ export async function mergeSpace(
-     const key = sigKey(entry.sig)
-     if (writer === undefined || key === undefined || held.has(key)) continue
+@@ -466,7 +472,7 @@ export async function mergeSpace(
+       continue
+     }
      if ((perEpoch.get(entry.epoch) ?? 0) >= MAX_SPACE_ENTRIES) continue
 -    if (!(await verifySpaceEntry(crypto, writer, entry))) continue
 +    if (ownerLog === undefined || !(await signedByAnyDevice(crypto, ownerLog, entry))) continue

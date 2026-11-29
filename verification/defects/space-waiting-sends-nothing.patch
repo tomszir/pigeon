@@ -1,0 +1,18 @@
+defect: a group waiting for its recovered owner's pin sends no `mail:space`, so the new writer never gets it to pin and removals stop
+test: packages/core src/spaces/space-mail.test.ts
+expect: passes a waiting group on
+
+diff --git a/packages/core/src/spaces/space-mail.ts b/packages/core/src/spaces/space-mail.ts
+index 1fc4435..e84a26f 100644
+--- a/packages/core/src/spaces/space-mail.ts
++++ b/packages/core/src/spaces/space-mail.ts
+@@ -381,7 +381,8 @@ export async function planSpaceMail(
+   // While waiting after a recovery, the best head held says who is in: the state still goes on,
+   // so removals wait on nobody and the new writer gets the group to pin. Only group letters wait.
+   const view = await heldView(crypto, held.space, held.logs)
+-  if (view.chain.length === 0) return []
++  const last = view.chain.at(-1)
++  if (last === undefined || last.epoch < view.epoch) return []
+   const fresh = options.fresh ?? new Set<string>()
+   const welcome = options.welcome ?? new Set<PeerId>()
+   const budget = options.bytes ?? SPACE_LETTER_BYTES

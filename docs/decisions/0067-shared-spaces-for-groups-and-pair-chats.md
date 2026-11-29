@@ -262,6 +262,14 @@ One pass, scoped to [0064](0064-threat-model-for-friends-and-small-groups.md), b
 - A `pin` may follow a `close`, so a closed group waits after an owner recovery and is closed again once pinned (The chain after a recovery).
 - The tomb cap is per signer, not per space (Tombs).
 
+### As built (#307)
+
+- **A waiting group still exchanges `mail:space`.** Its best head says who is in: the chain, tombs, logs and books go to its members, and the secret to the owner's devices only. "Nothing is sealed" is about group letters, not `mail:space`. Without this, a recovered writer that didn't hold the group could never get it to `pin`, and removals would wait on the owner.
+- **A Lighthouse statement counts only while its signing device is active on the identity's newest log,** not under the Removed devices rule. Otherwise a stolen device's backdated statement would keep a member's mail at its Lighthouse until they happened to sign another. The member's remaining devices sign a new one after a removal.
+- **A departed member's `mail:space` still brings their own tombs, and a leaver mails its own other devices.** "Taken only from a live member" would otherwise stop every leave from reaching anyone.
+- **The summary adds a book digest per member, and gives tomb digests per signer,** so relays know which books and which signers' tombs a device lacks.
+- **Space cards page across `mail:sync` and carry only the tombs that decide something:** per incarnation, each with the lowest `upto` for some device, or the lowest signature. They give the same ends and cuts as every tomb held.
+
 ### Model
 
 #### A member, per (space, member)

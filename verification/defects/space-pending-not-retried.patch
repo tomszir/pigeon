@@ -1,0 +1,17 @@
+defect: a tomb held pending until its signer's device log arrives is never checked again, so a leave from a newly linked device waits for a resend (#322)
+test: packages/core src/spaces/space-mail.test.ts
+expect: counts a leave from a member
+
+diff --git a/packages/core/src/spaces/space.ts b/packages/core/src/spaces/space.ts
+index 6eaef87..2162741 100644
+--- a/packages/core/src/spaces/space.ts
++++ b/packages/core/src/spaces/space.ts
+@@ -473,7 +473,7 @@ export async function mergeSpace(
+     changed = true
+   }
+   const signers = new Map<PeerId, ReadonlySet<PeerId>>()
+-  for (const tomb of [...(ours.pending?.tombs ?? []), ...(theirs.tombs ?? [])]) {
++  for (const tomb of theirs.tombs ?? []) {
+     if (!isSpaceTomb(tomb) || tomb.space !== ours.space || tomb.member === ours.owner) continue
+     if (tomb.by !== ours.owner && tomb.by !== tomb.member) continue
+     const key = sigKey(tomb.sig)

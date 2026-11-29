@@ -75,7 +75,23 @@ export interface Space {
   readonly entries: readonly SpaceEntry[]
   /** In signature order. */
   readonly tombs: readonly SpaceTomb[]
+  /** What arrived before its signer's device log, unchecked, to merge once the log is held. */
+  readonly pending?: SpacePending
 }
+
+/**
+ * Entries for an owner epoch this device holds no `recover` for, and tombs from a device not on
+ * `by`'s log as held: kept, oldest first, at most `MAX_PENDING` of each, and checked again at
+ * every merge, so a leave from a newly linked device or a pin before its recover counts once the
+ * log arrives, with no resend.
+ */
+export interface SpacePending {
+  readonly entries: readonly SpaceEntry[]
+  readonly tombs: readonly SpaceTomb[]
+}
+
+/** Entries, and tombs, a device keeps before their signer's log. */
+export const MAX_PENDING = 64
 
 export type SpaceStatus = 'waiting' | 'open' | 'closed'
 export type MemberStatus = 'out' | 'in' | 'closed'
@@ -262,6 +278,38 @@ async function countingTombs(crypto: Crypto, space: Space, logs: SpaceLogs) {
 }
 
 /**
+ * The counting tombs that decide something: per incarnation, each tomb that has the lowest `upto`
+ * for some device it names, or the one with the lowest signature when none names a device. The
+ * same ends and cuts follow from these as from every tomb held, so a space card needn't carry a
+ * member's thousand leaves of one incarnation.
+ */
+export async function decidingTombs(
+  crypto: Crypto,
+  space: Space,
+  logs: SpaceLogs,
+): Promise<readonly SpaceTomb[]> {
+  const groups = new Map<string, SpaceTomb[]>()
+  for (const tomb of await countingTombs(crypto, space, logs)) {
+    const key = incKey(tomb.member, tomb.inc)
+    groups.set(key, [...(groups.get(key) ?? []), tomb])
+  }
+  const out: SpaceTomb[] = []
+  for (const group of groups.values()) {
+    const sorted = [...group].sort(compareTombs)
+    const lowest = new Map<PeerId, { readonly seq: number; readonly tomb: SpaceTomb }>()
+    for (const tomb of sorted)
+      for (const [device, seq] of Object.entries(tomb.upto)) {
+        const best = lowest.get(device)
+        if (best === undefined || seq < best.seq) lowest.set(device, { seq, tomb })
+      }
+    const chosen = new Set([...lowest.values()].map((best) => best.tomb))
+    if (chosen.size === 0 && sorted[0] !== undefined) chosen.add(sorted[0])
+    out.push(...chosen)
+  }
+  return out.sort(compareTombs)
+}
+
+/**
  * The cut for each member with counting tombs and no live incarnation: per incarnation, the
  * lowest `upto` over its tombs for each device they name; then per device the highest of those
  * over the member's incarnations. A device no tomb names gets nothing.
@@ -291,7 +339,38 @@ function cutsOf(tombs: readonly SpaceTomb[], live: ReadonlySet<PeerId>) {
 export async function spaceView(crypto: Crypto, space: Space, logs: SpaceLogs): Promise<SpaceView> {
   const tree = await readTree(crypto, space, logs.get(space.owner))
   const chain = chainTo(tree, tree.epoch).map((node) => node.entry)
+  return viewOf(space, tree.epoch, chain, await countingTombs(crypto, space, logs), false)
+}
+
+/**
+ * The view, but while the group waits after a recovery, read from the best head this device holds
+ * rather than from nothing: still `waiting`, with the members, names and checks that chain gives.
+ * Who to pass the group's state to, and which secrets hold, while the new writer hasn't pinned.
+ * Nothing is sealed by it.
+ */
+export async function heldView(crypto: Crypto, space: Space, logs: SpaceLogs): Promise<SpaceView> {
+  const tree = await readTree(crypto, space, logs.get(space.owner))
+  const counting = chainTo(tree, tree.epoch).map((node) => node.entry)
   const tombs = await countingTombs(crypto, space, logs)
+  if (counting.length > 0) return viewOf(space, tree.epoch, counting, tombs, false)
+  return viewOf(space, tree.epoch, bestOlder(tree), tombs, true)
+}
+
+/** While waiting: the chain as it counts to the newest older epoch that has one. */
+function bestOlder(tree: Tree): readonly SpaceEntry[] {
+  const older = [...tree.nodes.values()]
+    .filter((node) => node.valid)
+    .map((node) => node.entry.epoch)
+  return chainTo(tree, Math.max(-1, ...older)).map((node) => node.entry)
+}
+
+function viewOf(
+  space: Space,
+  epoch: number,
+  chain: readonly SpaceEntry[],
+  tombs: readonly SpaceTomb[],
+  waiting: boolean,
+): SpaceView {
   const ended = new Set(tombs.map((tomb) => incKey(tomb.member, tomb.inc)))
   const members = new Map<PeerId, SpaceMember>()
   const checks = new Map<number, string>()
@@ -333,8 +412,8 @@ export async function spaceView(crypto: Crypto, space: Space, logs: SpaceLogs): 
   return {
     space: space.space,
     owner: space.owner,
-    status: chain.length === 0 ? 'waiting' : closed ? 'closed' : 'open',
-    epoch: tree.epoch,
+    status: waiting || chain.length === 0 ? 'waiting' : closed ? 'closed' : 'open',
+    epoch,
     chain,
     name: cleanHandle(name) || (chain.length === 0 ? '' : 'Group'),
     gen,
@@ -343,6 +422,21 @@ export async function spaceView(crypto: Crypto, space: Space, logs: SpaceLogs): 
     ended,
     cuts: cutsOf(tombs, new Set(members.keys())),
   }
+}
+
+/**
+ * The chain a device passes on: the counting chain, or, while the group waits after a recovery,
+ * the best head it holds, so the new writer's pin finds what it chains to.
+ */
+export async function heldChain(
+  crypto: Crypto,
+  space: Space,
+  logs: SpaceLogs,
+): Promise<readonly SpaceEntry[]> {
+  const tree = await readTree(crypto, space, logs.get(space.owner))
+  const counting = chainTo(tree, tree.epoch)
+  if (counting.length > 0) return counting.map((node) => node.entry)
+  return bestOlder(tree)
 }
 
 /** A member's state in ADR-0067's table: `in` while live, `closed` once the group is. */
@@ -379,10 +473,28 @@ const compareEntries = (a: SpaceEntry, b: SpaceEntry) =>
   a.epoch - b.epoch || a.seq - b.seq || (a.sig < b.sig ? -1 : a.sig > b.sig ? 1 : 0)
 const compareTombs = (a: SpaceTomb, b: SpaceTomb) => (a.sig < b.sig ? -1 : a.sig > b.sig ? 1 : 0)
 
+/** The newest `MAX_PENDING` of `items`, one per signature, oldest first. */
+function keepPending<T extends { readonly sig: string }>(items: readonly T[]): readonly T[] {
+  const seen = new Map<string, T>()
+  for (const item of items) {
+    const key = sigKey(item.sig)
+    if (key === undefined) continue
+    seen.delete(key)
+    seen.set(key, item)
+  }
+  return [...seen.values()].slice(-MAX_PENDING)
+}
+
+const sameItems = (a: readonly { sig: string }[], b: readonly { sig: string }[]) =>
+  a.length === b.length && a.every((item, index) => item.sig === b[index]?.sig)
+
 /**
  * Ours with whatever of theirs holds, from any member: an entry signed by its epoch's writer, a
- * tomb signed by a device that is or was on `by`'s log. Merge device logs first, so what they
- * sign is known. Anything else is dropped, and ours is returned as it was when nothing is new.
+ * tomb signed by a device that is or was on `by`'s log. What can't be checked yet, an entry for
+ * an epoch whose `recover` isn't held or a tomb from a device not on `by`'s log as held, is kept
+ * pending and checked again at every merge, so merging a newer device log with nothing else
+ * (`theirs` empty) takes it. Anything else is dropped, and ours is returned as it was when
+ * nothing is new.
  */
 export async function mergeSpace(
   crypto: Crypto,
@@ -400,13 +512,19 @@ export async function mergeSpace(
   for (const entry of entries) perEpoch.set(entry.epoch, (perEpoch.get(entry.epoch) ?? 0) + 1)
   const perSigner = new Map<PeerId, number>()
   for (const tomb of tombs) perSigner.set(tomb.by, (perSigner.get(tomb.by) ?? 0) + 1)
+  const waitingEntries: SpaceEntry[] = []
+  const waitingTombs: SpaceTomb[] = []
   let changed = false
 
-  for (const entry of theirs.entries ?? []) {
+  for (const entry of [...(ours.pending?.entries ?? []), ...(theirs.entries ?? [])]) {
     if (!isSpaceEntry(entry) || entry.space !== ours.space || entry.owner !== ours.owner) continue
     const writer = writers.get(entry.epoch)
     const key = sigKey(entry.sig)
-    if (writer === undefined || key === undefined || held.has(key)) continue
+    if (key === undefined || held.has(key)) continue
+    if (writer === undefined) {
+      waitingEntries.push(entry)
+      continue
+    }
     if ((perEpoch.get(entry.epoch) ?? 0) >= MAX_SPACE_ENTRIES) continue
     if (!(await verifySpaceEntry(crypto, writer, entry))) continue
     held.add(key)
@@ -414,13 +532,22 @@ export async function mergeSpace(
     entries.push(entry)
     changed = true
   }
-  for (const tomb of theirs.tombs ?? []) {
+  const signers = new Map<PeerId, ReadonlySet<PeerId>>()
+  for (const tomb of [...(ours.pending?.tombs ?? []), ...(theirs.tombs ?? [])]) {
     if (!isSpaceTomb(tomb) || tomb.space !== ours.space || tomb.member === ours.owner) continue
     if (tomb.by !== ours.owner && tomb.by !== tomb.member) continue
-    const log = logs.get(tomb.by)
     const key = sigKey(tomb.sig)
-    if (log?.identity !== tomb.by || key === undefined || held.has(key)) continue
-    if (!everDevices(log).has(tomb.device)) continue
+    if (key === undefined || held.has(key)) continue
+    const log = logs.get(tomb.by)
+    let ever = signers.get(tomb.by)
+    if (ever === undefined && log?.identity === tomb.by) {
+      ever = everDevices(log)
+      signers.set(tomb.by, ever)
+    }
+    if (ever?.has(tomb.device) !== true) {
+      waitingTombs.push(tomb)
+      continue
+    }
     if ((perSigner.get(tomb.by) ?? 0) >= MAX_SPACE_TOMBS) continue
     if (!(await verifySpaceTomb(crypto, tomb))) continue
     held.add(key)
@@ -428,8 +555,21 @@ export async function mergeSpace(
     tombs.push(tomb)
     changed = true
   }
-  if (!changed) return ours
-  return { ...ours, entries: entries.sort(compareEntries), tombs: tombs.sort(compareTombs) }
+  const pending = {
+    entries: keepPending(waitingEntries.filter((entry) => !held.has(sigKey(entry.sig)))),
+    tombs: keepPending(waitingTombs.filter((tomb) => !held.has(sigKey(tomb.sig)))),
+  }
+  const pendingChanged =
+    !sameItems(pending.entries, ours.pending?.entries ?? []) ||
+    !sameItems(pending.tombs, ours.pending?.tombs ?? [])
+  if (!changed && !pendingChanged) return ours
+  const { pending: _, ...rest } = ours
+  return {
+    ...rest,
+    entries: changed ? entries.sort(compareEntries) : ours.entries,
+    tombs: changed ? tombs.sort(compareTombs) : ours.tombs,
+    ...(pending.entries.length + pending.tombs.length === 0 ? {} : { pending }),
+  }
 }
 
 /** A name as the writer signs it: stripped as handles are, at most 32 characters. */
