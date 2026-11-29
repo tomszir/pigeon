@@ -4,6 +4,28 @@
      `---'       version, newest first
 ==============================================
 
+0.9.0, 29 November 2026
+----------------------------------------------
+  * Private groups of up to 12 friends: chat
+    live or leave letters through Lighthouses
+    while people are offline, and see who has
+    received each message.
+  * Group windows match friend chats, with
+    each member's name and colour on their
+    panels, an envelope for unread letters,
+    typing lines, and a Members drawer.
+  * Leaving takes a group off your list. The
+    owner can remove members or close a group
+    while keeping its history to read.
+  * Install Pigeon to your phone's Home
+    Screen, and turn on notifications per
+    device in Network (on iPhone, from the
+    Home Screen app) to get "You have a
+    letter from..." and "New letter in..."
+    while Pigeon is closed. The push service
+    learns when a push goes, never who wrote
+    or what was said.
+
 0.8.10, 28 November 2026
 ----------------------------------------------
   * Let a farewell win over a friend back by
