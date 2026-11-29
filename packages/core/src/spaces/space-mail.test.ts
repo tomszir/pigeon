@@ -47,6 +47,7 @@ import {
   type SpacePeer,
   sealingGen,
   spaceRecipients,
+  summarizeSpace,
   takeSpaceMail,
 } from './space-mail.ts'
 
@@ -858,6 +859,44 @@ describe('after the review', () => {
     ).toBeUndefined()
     const kept = await putBook(crypto, bens, ann.id, { keys: [annKey] }, NOW)
     expect(kept.books.get(ann.id)?.keys.get(ann.id)).toEqual(annKey)
+  })
+
+  it('sends a secret only beside every tomb the member is known to lack, carried or not (#332)', async () => {
+    const { held } = await group()
+    // Ann's devices last said they hold what the owner holds now.
+    const before = await summarizeSpace(crypto, held)
+    let peers = new Map<PeerId, SpacePeer>(
+      [ann, annPhone].map((device) => [device.id, heardSpace(undefined, before)] as const),
+    )
+    const removal = await signSpaceTomb(
+      owner,
+      held.space,
+      { member: ben.id, inc: await bytes16(`inc ${ben.id}`), by: owner.id, upto: {} },
+      30,
+    )
+    const removed = {
+      ...held,
+      space: await mergeSpace(crypto, held.space, { tombs: [removal] }, held.logs),
+    }
+    const toAnn = async (from: SpaceHeld) => {
+      const letters = await planSpaceMail(crypto, from, self(owner), peers)
+      for (const letter of letters) peers = new Map([...peers, ...letter.peers])
+      return letters.find((letter) => letter.member === ann.id)?.body as
+        | { tombs: unknown[]; chain: unknown[]; secret?: unknown }
+        | undefined
+    }
+    // The letter carrying the removal is lost.
+    expect((await toAnn(removed))?.tombs).toEqual([removal])
+    // A rename alone doesn't carry it again: it was carried, and nothing rides on it.
+    const renamed = await write(removed, { kind: 'name', name: 'Readers' })
+    expect((await toAnn(renamed))?.tombs).toEqual([])
+    // The rekey's secret does: Ann's summary still lacks the removal.
+    const s1 = await secret('1')
+    let rekeyed = await write(renamed, { kind: 'rekey', secret: s1 })
+    rekeyed = { ...rekeyed, secrets: new Map([...rekeyed.secrets, [1, s1]]) }
+    const body = await toAnn(rekeyed)
+    expect(body?.secret).toBeDefined()
+    expect(body?.tombs).toEqual([removal])
   })
 
   it('sends an add only once every tomb the member lacks has gone', async () => {

@@ -42,6 +42,7 @@ import {
   type SpaceHeld,
   type SpaceMailIn,
   type SpacePeer,
+  type SpaceSummary,
   sealingGen,
   spaceNews,
   takeSpaceMail,
@@ -462,12 +463,44 @@ async function play(ops: readonly Op[]) {
 
   const delayed: { readonly to: Device; readonly letter: SpaceMailIn }[] = []
 
+  /**
+   * #332: a letter carrying a secret carries every tomb its devices are known to lack, whatever
+   * earlier letters carried, so drops and reordering never let the secret reach a device before
+   * the removal it follows. Checked on what the sender plans, before the relay touches it.
+   */
+  const secretBesideTombs = (
+    held: SpaceHeld,
+    body: Json,
+    to: readonly PeerId[],
+    knew: ReadonlyMap<PeerId, SpaceSummary | undefined>,
+    fresh: ReadonlySet<string>,
+  ) => {
+    const sent = body as unknown as { secret?: unknown; tombs: SpaceTomb[] }
+    if (sent.secret === undefined) return
+    const carried = new Set(sent.tombs.map((tomb) => sigKey(tomb.sig)))
+    const ours = new Map<PeerId, string[]>()
+    for (const tomb of held.space.tombs)
+      ours.set(tomb.by, [...(ours.get(tomb.by) ?? []), sigKey(tomb.sig) as string])
+    const digests = (body as unknown as { summary: SpaceSummary }).summary.tombs
+    for (const device of to) {
+      const known = knew.get(device)
+      for (const [by, keys] of ours)
+        for (const key of keys) {
+          const lacks =
+            known === undefined ? fresh.has(`t:${key}`) : known.tombs[by] !== digests[by]
+          if (lacks) expect(carried.has(key)).toBe(true)
+        }
+    }
+  }
+
   const send = async (
     device: Device,
     how: { drops?: readonly boolean[]; alter?: number; withhold?: readonly boolean[] } = {},
   ) => {
     const held = device.held
     if (held === undefined) return 0
+    const knew = new Map([...device.peers].map(([id, peer]) => [id, peer.known] as const))
+    const freshBefore = new Set(device.fresh)
     const letters = await planSpaceMail(crypto, held, self(device), device.peers, {
       fresh: device.fresh,
       welcome: device === writer ? welcome : new Set(),
@@ -475,6 +508,7 @@ async function play(ops: readonly Op[]) {
     device.fresh = new Set()
     let count = 0
     for (const planned of letters) {
+      secretBesideTombs(held, planned.body, planned.devices, knew, freshBefore)
       for (const [id, peer] of planned.peers) device.peers.set(id, peer)
       const body = JSON.parse(JSON.stringify(planned.body)) as Record<string, unknown>
       if (device === relay) {
@@ -578,6 +612,8 @@ async function play(ops: readonly Op[]) {
             secrets: new Map([...held.secrets, [secrets.length, secret]]),
           })
           secrets.push(secret)
+          // The writer sends a new secret at once.
+          await send(writer)
         }
         break
       }
@@ -587,6 +623,8 @@ async function play(ops: readonly Op[]) {
       case 'remove': {
         const device = devicesOf(ownerId)[step.device] as Device
         await tomb(device, memberIds[step.member] as PeerId, ownerId)
+        // A new tomb goes at once from the device that signed it.
+        await send(device)
         break
       }
       case 'leave': {
@@ -594,6 +632,7 @@ async function play(ops: readonly Op[]) {
         const own = devicesOf(member)
         const device = own[step.device % own.length] as Device
         await tomb(device, member, member)
+        await send(device)
         break
       }
       case 'link': {
@@ -684,6 +723,31 @@ async function play(ops: readonly Op[]) {
   return { devices, writer, relay, tablet, linked, logs, statements, secrets, viewOf, devicesOf }
 }
 
+const sendFrom = (device: number): Op => ({
+  kind: 'send',
+  device,
+  drops: Array.from({ length: DEVICES }, () => false),
+  alter: 0,
+  withhold: Array.from({ length: 6 }, () => false),
+})
+const fetchAt = (device: number): Op => ({ kind: 'fetch', device, order: [] })
+/**
+ * Always run: Ann's devices tell the writer what they hold, the writer removes Ben and rekeys
+ * before Ann fetches the removal. The rekey's letter has to carry the removal again (#332).
+ */
+const REMOVED_THEN_REKEYED: readonly Op[] = [
+  { kind: 'add', member: 0 },
+  { kind: 'add', member: 1 },
+  sendFrom(0),
+  fetchAt(2),
+  fetchAt(3),
+  sendFrom(2),
+  sendFrom(3),
+  fetchAt(0),
+  { kind: 'remove', member: 1, device: 0 },
+  { kind: 'rekey' },
+]
+
 const chainOf = (view: SpaceView) => view.chain.map((entry) => sigKey(entry.sig))
 
 describe('mail:space between member devices', () => {
@@ -742,7 +806,7 @@ describe('mail:space between member devices', () => {
           expect(sealingGen(final, held, member, known)).toBe(newest)
         }
       }),
-      { numRuns: 100 },
+      { numRuns: 100, examples: [[REMOVED_THEN_REKEYED]] },
     )
   }, 120_000)
 })

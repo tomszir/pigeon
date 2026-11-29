@@ -521,10 +521,23 @@ export async function planSpaceMail(
       })
     if (wanted.length === 0 && !news) continue
     // While waiting, the secret goes only to the owner's devices, the new writer among them.
-    const sendable =
+    const allowed =
       view.status === 'waiting' && member !== held.space.owner
         ? wanted.filter((item) => item.part !== 'secret')
         : wanted
+    // A secret goes only beside every tomb one of these devices is known to lack, carried before
+    // or not: a letter that carried one may still be on its way, or lost, and the secret mustn't
+    // reach someone before the removal it follows (#332). Too many for one letter, and the
+    // secret waits for the next.
+    const again = allowed.some((item) => item.part === 'secret')
+      ? items.filter(
+          (item) =>
+            item.part === 'tomb' &&
+            !allowed.includes(item) &&
+            devices.some((device) => welcomed || item.lacks(peers.get(device)?.known)),
+        )
+      : []
+    const sendable = items.filter((item) => allowed.includes(item) || again.includes(item))
 
     const body: Record<string, Json[] | Record<string, Json> | Json> = {
       space: held.space.space,
