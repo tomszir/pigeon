@@ -856,6 +856,8 @@ export async function createMessenger(deps: MessengerDeps) {
     },
   })
 
+  /** Tells your other devices a group's chat changed, once your shared log has loaded. */
+  let groupChatsChanged: ((wait?: number) => void) | undefined
   /** Every group this device holds (group-spaces.ts), shown through `groupsVersion`. */
   const [groupsVersion, setGroupsVersion] = createSignal(0)
   let heldGroups = -1
@@ -892,8 +894,9 @@ export async function createMessenger(deps: MessengerDeps) {
       heldGroups = held
     },
     onMessage: (group, entry) => events.onGroupMessage?.(group, entry),
-    // What this device wrote goes to your others as soon as a letter to a member would.
-    onLog: (_id, wrote) => sharedLog.chatsChanged(wrote ? SYNC_WAIT_MS : undefined),
+    // What this device wrote goes to your others as soon as a letter to a member would. The
+    // shared log loads after groups, so nothing is said before it has.
+    onLog: (_id, wrote) => groupChatsChanged?.(wrote ? SYNC_WAIT_MS : undefined),
     onHas: (id, member, have) => groupLetters?.synced(id, member, have),
     onLeft: (id) => void groupLetters?.resume(id).catch(() => undefined),
     sleep: clock.sleep,
@@ -1151,6 +1154,7 @@ export async function createMessenger(deps: MessengerDeps) {
       take: (states, pages) => takeChats(states, pages),
     },
   })
+  groupChatsChanged = sharedLog.chatsChanged
   /**
    * Where a chat is read to once you've looked: their newest message. Never yours, which can sort
    * after a message of theirs written at the same moment that hasn't arrived yet.
