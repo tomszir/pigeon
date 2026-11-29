@@ -232,6 +232,41 @@ describe('the worker’s checks on a bell', () => {
     expect(await check(proto)).toMatchObject({ show: 'plain', why: 'unknown' })
   })
 
+  it('a group’s bell names its space and who wrote, by the signing device in the table', async () => {
+    const GROUP = 'space:book-club'
+    const renLaptop = fakeSigner('ren-laptop')
+    const group = new Map<string, BellSpace>([
+      [
+        GROUP,
+        {
+          name: 'Book Club',
+          devices: [tomsPhone.id, renLaptop.id],
+          writers: new Map([
+            [tomsPhone.id, 'Toms'],
+            [renLaptop.id, ''],
+          ]),
+        },
+      ],
+    ])
+    const groupRing: Ring = { kind: 'letter', space: GROUP, id: 'letter-0002' }
+    expect(await check(await bell({ ring: groupRing }), { spaces: group })).toMatchObject({
+      show: 'name',
+      name: 'Book Club',
+      writer: 'Toms',
+      tag: GROUP,
+    })
+    // A writer the table names no one for: the group's name, and no one's.
+    const unnamed = await check(await bell({ ring: groupRing, signer: renLaptop }), {
+      spaces: group,
+    })
+    expect(unnamed).toMatchObject({ show: 'name', name: 'Book Club', writer: '' })
+    // A friend's chat names no writer: its name is theirs.
+    expect(await check(await bell())).not.toHaveProperty('writer')
+    // A device off the group's list, a removed one or a non-member's: plain, whatever it signs.
+    const off = await bell({ ring: groupRing, signer: fakeSigner('removed-phone') })
+    expect(await check(off, { spaces: group })).toMatchObject({ show: 'plain', why: 'unknown' })
+  })
+
   it('a bell dated more than two days off shows plain text', async () => {
     for (const at of [NOON - 2 * DAY - 1, NOON + 2 * DAY + 1])
       expect(await check(await bell({ at }))).toMatchObject({ show: 'plain', why: 'dated' })

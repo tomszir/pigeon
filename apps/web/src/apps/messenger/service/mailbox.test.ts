@@ -2,6 +2,7 @@
 // straight to it.
 import {
   type BellContext,
+  type BellSpace,
   base32Encode,
   base64Decode,
   bindSealingKey,
@@ -942,6 +943,74 @@ describe('bells (ADR-0068)', () => {
     const again = puts.at(-1)
     expect(puts[0]?.bell).toBeDefined()
     expect(again?.blob).not.toBe(puts[0]?.blob)
+    expect(again?.drops).toHaveLength(1)
+    expect(again?.bell).toBeUndefined()
+  })
+
+  it('rings a group letter for each member, sealed to the first 8 of that blob’s devices', async () => {
+    const puts: Extract<LighthouseRequest, { type: 'put' }>[] = []
+    const { device, recipient, seal } = setup({ puts })
+    const GROUP = 'space:book-club'
+    const groupBody = { log: GROUP, entries: [], list: { epoch: 0, seq: 1 } }
+    const toms = device('toms-laptop', 'toms')
+    // Mika on nine devices, Ren on one: one blob each, one bell each.
+    const mikas = Array.from({ length: 9 }, (_, i) => device(`mika-${i}`, 'mika'))
+    const mikaKeys = await Promise.all(
+      mikas.map(async (one) => (await recipient(one, 'mika')).keys),
+    )
+    const first = mikas[0]
+    if (first === undefined) throw new Error('no device')
+    const toMika = { ...(await recipient(first, 'mika')), keys: mikaKeys.flat() }
+    const ren = device('ren-phone', 'ren')
+    await toms.mailbox.send('letter', toMika, groupBody, { id: 'letter-group-1' })
+    await toms.mailbox.send('letter', await recipient(ren, 'ren'), groupBody, {
+      id: 'letter-group-1',
+    })
+    expect(puts).toHaveLength(2)
+    expect(puts.every((put) => put.bell !== undefined)).toBe(true)
+    expect(puts[0]?.drops).toHaveLength(9)
+    const spaces = new Map<string, BellSpace>([
+      [GROUP, { name: 'Book Club', devices: [toms.signer.id] }],
+    ])
+    // The first 8 of Mika's devices open her bell, the ninth doesn't; Ren's opens his.
+    for (const [i, mika] of mikas.entries())
+      expect(await rang(seal, mika, puts[0], toms.signer.id, { spaces })).toMatchObject(
+        i < 8 ? { show: 'name', name: 'Book Club', tag: GROUP } : { show: 'junk' },
+      )
+    expect(
+      await rang(seal, ren, puts[1], toms.signer.id, {
+        to: fakeSigner('ren').id,
+        spaces,
+      }),
+    ).toMatchObject({ show: 'name', tag: GROUP })
+  })
+
+  it('rings no group letter put again only for a member’s devices still waiting', async () => {
+    const puts: Extract<LighthouseRequest, { type: 'put' }>[] = []
+    const { address, device, recipient, tick } = setup({ puts })
+    const groupBody = { log: 'space:book-club', entries: [], list: { epoch: 0, seq: 1 } }
+    const toms = device('toms-laptop', 'toms')
+    const phone = device('mika-phone', 'mika')
+    const laptop = device('mika-laptop', 'mika')
+    const toMika = await recipient(phone, 'mika')
+    const both = { ...toMika, keys: [...toMika.keys, ...(await recipient(laptop, 'mika')).keys] }
+    await toms.mailbox.send('letter', both, groupBody)
+    // The phone takes it, under the group's tags, and receipts it; the laptop stays closed.
+    const toToms = await recipient(toms, 'toms')
+    await phone.mailbox.fetch(
+      [address],
+      [{ sender: undefined, secret, kinds: ['letter'], replyTo: toToms }],
+      async () => true,
+    )
+    await toms.mailbox.fetch(
+      [address],
+      [{ sender: undefined, secret, kinds: ['receipt'] }],
+      async () => true,
+    )
+    tick(RESEND_AFTER_MS + 1)
+    await toms.mailbox.resend()
+    const again = puts.at(-1)
+    expect(puts[0]?.bell).toBeDefined()
     expect(again?.drops).toHaveLength(1)
     expect(again?.bell).toBeUndefined()
   })

@@ -19,6 +19,7 @@ import { handlePush, JUNK_LIMIT, NOTICE, type Notice, WORKER_KEYS } from './push
 
 const NOW = Date.UTC(2026, 10, 29, 12)
 const SPACE = 'pair:toms-and-mika'
+const GROUP = 'space:book-club-0001'
 const crypto = createBrowserCrypto()
 const seal = createWebSealCrypto()
 
@@ -33,7 +34,16 @@ async function setup(options: { visible?: boolean; table?: boolean } = {}) {
     v: 1,
     to: mika.id,
     names: true,
-    spaces: [{ id: SPACE, name: 'Toms', devices: [tomsDevice.id] }],
+    spaces: [
+      { id: SPACE, name: 'Toms', devices: [tomsDevice.id] },
+      // A group (#314): its devices are the members' active ones, each named for its member.
+      {
+        id: GROUP,
+        name: 'Book Club',
+        devices: [tomsDevice.id],
+        writers: { [tomsDevice.id]: 'Toms' },
+      },
+    ],
   }
   if (options.table !== false) await store.set(PUSH_TABLE, table)
   const shown: Notice[] = []
@@ -49,10 +59,13 @@ async function setup(options: { visible?: boolean; table?: boolean } = {}) {
     unsubscribe,
   }
   const binding = await bindSealingKey(signerFor(await generateIdentity()), sealerFor(sealing))
-  const bell = async (ring: Ring = { kind: 'letter', space: SPACE, id: 'letter-0001' }) => {
+  const bell = async (
+    ring: Ring = { kind: 'letter', space: SPACE, id: 'letter-0001' },
+    signer = tomsDevice,
+  ) => {
     const sealed = await sealBell(
       seal,
-      tomsDevice,
+      signer,
       {
         sender: toms.id,
         to: mika.id,
@@ -101,7 +114,7 @@ describe('the service worker on a push', () => {
   it('names who wrote, tagged by the chat, and remembers it was shown', async () => {
     const { deps, shown, bell, store } = await setup()
     await handlePush(deps, await bell())
-    expect(shown).toEqual([{ title: 'Toms wrote', tag: SPACE, silent: false }])
+    expect(shown).toEqual([{ title: 'Toms wrote', tag: SPACE, open: SPACE, silent: false }])
     expect(Object.keys((await store.get(WORKER_KEYS.shown)) as object)).toHaveLength(1)
   })
 
@@ -110,13 +123,13 @@ describe('the service worker on a push', () => {
     await handlePush(deps, await bell())
     tick(60_000)
     await handlePush(deps, await bell())
-    expect(shown[1]).toEqual({ title: 'Toms wrote', tag: SPACE, silent: true })
+    expect(shown[1]).toEqual({ title: 'Toms wrote', tag: SPACE, open: SPACE, silent: true })
   })
 
   it('shows without sound while a Pigeon window is on screen', async () => {
     const { deps, shown, bell } = await setup({ visible: true })
     await handlePush(deps, await bell())
-    expect(shown).toEqual([{ title: 'Toms wrote', tag: SPACE, silent: true }])
+    expect(shown).toEqual([{ title: 'Toms wrote', tag: SPACE, open: SPACE, silent: true }])
   })
 
   it('says someone asked to be friends for an invite, tagged by the asker', async () => {
@@ -131,8 +144,52 @@ describe('the service worker on a push', () => {
       deps,
       await bell({ kind: 'letter', space: 'pair:someone-new', id: 'x1234567' }),
     )
-    expect(shown).toEqual([{ title: NOTICE.plain, tag: 'pair:someone-new', silent: false }])
+    expect(shown).toEqual([
+      {
+        title: NOTICE.plain,
+        tag: 'pair:someone-new',
+        open: 'pair:someone-new',
+        silent: false,
+      },
+    ])
     expect(await store.get(WORKER_KEYS.junk)).toBeUndefined()
+  })
+
+  it('says who wrote in a group, under the group’s name, and opens the group', async () => {
+    const { deps, shown, bell } = await setup()
+    await handlePush(deps, await bell({ kind: 'letter', space: GROUP, id: 'letter-0002' }))
+    expect(shown).toEqual([
+      { title: 'Toms wrote', body: 'Book Club', tag: GROUP, open: GROUP, silent: false },
+    ])
+  })
+
+  it('names no one for a group bell from a device off its list, a removed one or a stranger’s', async () => {
+    const { deps, shown, bell, store } = await setup()
+    const removed = signerFor(await generateIdentity())
+    await handlePush(deps, await bell({ kind: 'letter', space: GROUP, id: 'letter-0003' }, removed))
+    expect(shown).toEqual([{ title: NOTICE.plain, tag: GROUP, open: GROUP, silent: false }])
+    expect(await store.get(WORKER_KEYS.junk)).toBeUndefined()
+  })
+
+  it('names no group writer with Show Names off', async () => {
+    const { deps, shown, bell, store } = await setup()
+    const table = (await store.get(PUSH_TABLE)) as PushTable
+    await store.set(PUSH_TABLE, { ...table, names: false })
+    await handlePush(deps, await bell({ kind: 'letter', space: GROUP, id: 'letter-0004' }))
+    expect(shown).toEqual([{ title: NOTICE.plain, tag: GROUP, open: GROUP, silent: false }])
+  })
+
+  it('falls back to the group’s name when the table names no writer for the device', async () => {
+    const { deps, shown, bell, store } = await setup()
+    const table = (await store.get(PUSH_TABLE)) as PushTable
+    await store.set(PUSH_TABLE, {
+      ...table,
+      spaces: table.spaces.map((space) => (space.id === GROUP ? { ...space, writers: {} } : space)),
+    })
+    await handlePush(deps, await bell({ kind: 'letter', space: GROUP, id: 'letter-0005' }))
+    expect(shown).toEqual([
+      { title: NOTICE.group, body: 'Book Club', tag: GROUP, open: GROUP, silent: false },
+    ])
   })
 
   it('shows plain text before the page has written its table', async () => {

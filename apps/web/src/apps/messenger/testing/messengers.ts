@@ -30,6 +30,7 @@ import { createMemoryStore } from '../../../platform/storage/memory-storage.ts'
 import type { Store } from '../../../platform/storage/storage.ts'
 import type { Wake } from '../../../platform/wake/wake.ts'
 import type { FriendView, MessengerEvents } from '../service/messenger.ts'
+import type { MessengerDeps } from '../service/service.ts'
 import { createMessenger } from '../service/service.ts'
 
 export const NOON = Date.parse('2026-11-24T12:00:00Z')
@@ -72,6 +73,8 @@ export function messenger(
     more?: readonly TestLighthouse[]
     /** The official Lighthouses, when not every one of `lighthouse` and `more`. */
     official?: readonly LighthouseAddress[]
+    /** Push while Pigeon is closed: the browser's side of it. */
+    push?: MessengerDeps['push']
   } = {},
 ) {
   const transport = network.transport()
@@ -112,6 +115,7 @@ export function messenger(
             }
           })()),
       ...(options.events === undefined ? {} : { events: options.events }),
+      ...(options.push === undefined ? {} : { push: options.push }),
     }),
   }))
 }

@@ -54,6 +54,8 @@ export interface MessengerWindows {
   readonly openMessenger: () => void
   readonly openConversation: (contactId: string) => void
   readonly openFriendConversation: (id: PeerId) => void
+  /** A group's window, by the group's id. */
+  readonly openGroup: (id: string) => void
   readonly openAddFriend: (incoming?: IncomingInvite, tab?: AddFriendTab) => void
   readonly openJoinDevice: (incoming?: Invite, confirmed?: boolean) => void
   readonly openMyDevices: () => void
@@ -489,6 +491,7 @@ export function createMessengerWindows(
     openMessenger,
     openConversation,
     openFriendConversation,
+    openGroup,
     openAddFriend,
     openJoinDevice,
     openMyDevices,

@@ -206,6 +206,20 @@ Three readings of the Registration rules above, approved by the maintainer:
 
 - **Real-device checks are deferred to #314 (the 0.9.0 release gate).** The iPhone Home Screen app, Android Chrome and a quit desktop browser run there, so 1:1 and group push are checked together. `scripts/push-device-check.mjs` serves the build and runs a Lighthouse for that session. A failure still sends this record back for amendment.
 
+### As built (#314)
+
+Group letters ring as the Decision says. What the build added, none of it on the wire:
+
+| Rule                                      | As built                                                                                                                                                                                                                                                                                                                                                                                                          |
+| ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The table's space: id, name, devices      | A group's entry adds `writers`, the member each of its devices writes as, and `BellSpace` and the `name` verdict carry it (optional, so a friend's entry is unchanged). The notice says "Toms wrote" with the group's name below. `Ring` is unchanged                                                                                                                                                             |
+| "The devices on that space's list"        | For a group: the devices active on each other live member's newest log, each its first claimant's by 0067's #309 rules. A device taken off a list, or one a later member claims too, rings as no one else                                                                                                                                                                                                         |
+| Tags of each member's sealing `gen`       | Each live, open group's `gen`s this device fetches: its member's sealing `gen` and up (this device counted at its newest), and an older one until 30 days after its successor. Every group's newest and sealing `gen` first, then every group's floor `gen`, then the rest newest first in turn, so the 512-print cap drops older `gen`s before any group's current one. A closed or `waiting` group doesn't ring |
+| Renewed when the sources that ring change | Worked out at registration, so a group taken by the same look counts. A group's change between looks (a join, leave, close, `rekey`, member or device list) registers at once, at the Lighthouses the last look read to the end, its tags signed only when the digest moved                                                                                                                                       |
+| Opening a notification opens Pigeon       | At the chat it was for: the worker posts it to an open Pigeon, or opens `/?open=<chat>`                                                                                                                                                                                                                                                                                                                           |
+
+- **Real-device checks** (`scripts/push-device-check.mjs`, iPhone Home Screen app, Android Chrome, a quit desktop browser) for 1:1 and group push run at the 0.9.0 release check. A failure still sends this record back for amendment.
+
 ### Keys and libraries
 
 - **No new dependency.**

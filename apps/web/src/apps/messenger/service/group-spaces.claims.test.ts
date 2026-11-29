@@ -16,16 +16,35 @@ import {
   type Signer,
   signSpaceTomb,
 } from '@pigeon/core'
-import { fakeCrypto, fakeSigner, flush } from '@pigeon/core/testing'
+import { fakeCrypto, fakeSealCrypto, fakeSigner, flush } from '@pigeon/core/testing'
 import { describe, expect, it } from 'vitest'
 import { createMemoryStore } from '../../../platform/storage/memory-storage.ts'
 import { fakeClock, NOON } from '../testing/messengers.ts'
 import type { Devices } from './devices.ts'
 import { authorOf, createGroupSpaces, type GroupLetter } from './group-spaces.ts'
+import { createMailbox, type Source } from './mailbox.ts'
 import { createRecipients } from './recipients.ts'
 import type { GroupSpace, Spaces } from './spaces.ts'
 
 const crypto = fakeCrypto
+
+/** A mailbox for `owner` that only works out push tags: it never reaches a Lighthouse. */
+const tagMailbox = (owner: Signer) =>
+  createMailbox({
+    crypto,
+    seal: fakeSealCrypto(),
+    sealer: fakeSealCrypto().sealer('owner'),
+    signer: owner,
+    self: owner.id,
+    store: createMemoryStore(),
+    now: () => NOON,
+    random: (length) => new Uint8Array(length),
+    client: () => {
+      throw new Error('no Lighthouse')
+    },
+    head: () => ({ epoch: 0, seq: 0 }),
+    stopped: () => false,
+  })
 
 async function withDevices(
   signer: Signer,
@@ -193,6 +212,110 @@ describe('who a group device belongs to', () => {
     await engine.take([await letterOf(added.inc)])
     expect(engine.group(id)?.members.map((member) => member.id)).not.toContain(mal.id)
     expect(engine.group(id)?.gen).toBe(1)
+  })
+})
+
+describe('a group in the worker’s table (#314)', () => {
+  it('lists only active devices, each named for its first valid claimant', async () => {
+    const mal = fakeSigner('mal')
+    const vic = fakeSigner('vic')
+    const phone = fakeSigner('vic phone')
+    const laptop = fakeSigner('vic old laptop')
+    const vicLog = await withDevices(vic, [
+      { kind: 'add', device: phone.id, at: NOON },
+      { kind: 'add', device: laptop.id, at: NOON },
+      { kind: 'remove', device: laptop.id, at: NOON + 1 },
+    ])
+    // Mal, added first, lists Vic's phone and Vic's own key, then takes the phone off, dated 0.
+    const malLog = await withDevices(mal, [
+      { kind: 'add', device: phone.id, at: NOON },
+      { kind: 'add', device: vic.id, at: NOON },
+      { kind: 'remove', device: phone.id, at: 0 },
+    ])
+    const { engine, id } = await ownerWith([malLog, vicLog])
+    const [space, ...others] = engine.pushSpaces()
+    expect(others).toEqual([])
+    expect(space?.id).toBe(`space:${id}`)
+    expect(space?.name).toBe('Book Club')
+    // Vic's removed laptop rings as no one, and Mal's claims name nothing of Vic's.
+    expect(space?.writers).toEqual({ [phone.id]: 'Vic', [vic.id]: 'Vic', [mal.id]: 'Mal' })
+    expect(space?.devices).toEqual([phone.id, vic.id, mal.id].sort())
+    expect(space?.devices).not.toContain(laptop.id)
+  })
+
+  it('names every group’s current gen first, then its floor, then older gens newest first', async () => {
+    const mal = fakeSigner('mal')
+    const { engine, id } = await ownerWith([await withDevices(mal, [])])
+    const second = await engine.create('Chess', [mal.id])
+    if (!second.ok) throw new Error(second.error)
+    for (let n = 0; n < 2; n += 1) {
+      expect(await engine.rekey(id)).toBe(true)
+      expect(await engine.rekey(second.value)).toBe(true)
+    }
+    // This device holds gen 2 and is the owner's only one: gen 2 is its sealing gen too. Gen 0
+    // is the floor, what a sender who never heard from it still uses.
+    expect(engine.ringingSources().map((source) => [source.space, source.gen])).toEqual([
+      [id, 2],
+      [second.value, 2],
+      [id, 0],
+      [second.value, 0],
+      [id, 1],
+      [second.value, 1],
+    ])
+  })
+
+  it('names every open group’s current gen under the 512-print cap', async () => {
+    const mal = fakeSigner('mal')
+    const { engine, id, owner } = await ownerWith([await withDevices(mal, [])])
+    const ids = [id]
+    for (const name of ['Chess', 'Hiking']) {
+      const made = await engine.create(name, [mal.id])
+      if (!made.ok) throw new Error(made.error)
+      ids.push(made.value)
+    }
+    // Eight gens each, all taken in the last 30 days, so all fetched.
+    for (const group of ids)
+      for (let n = 0; n < 7; n += 1) expect(await engine.rekey(group)).toBe(true)
+    expect(engine.ringingSources()).toHaveLength(24)
+    const mailbox = tagMailbox(owner)
+    const friends: Source[] = Array.from({ length: 12 }, (_, n) => ({
+      sender: fakeSigner(`friend-${n}`).id,
+      secret: base32Encode(new Uint8Array(32).fill(200 + n)),
+      kinds: ['letter'],
+    }))
+    const groupSources = engine
+      .ringingSources()
+      .map((source): Source => ({ sender: undefined, secret: source.secret, kinds: ['letter'] }))
+    // 12 friends and 24 group gens, 16 days each: past 512, so older gens drop.
+    const prints = new Set(await mailbox.tagsAhead([...friends, ...groupSources], NOON))
+    expect(prints.size).toBe(512)
+    for (const group of ids) {
+      const newest = engine.held(group)?.secrets.get(7)
+      if (newest === undefined) throw new Error('no gen 7')
+      const current = await mailbox.tagsAhead(
+        [{ sender: undefined, secret: base32Encode(newest), kinds: ['letter'] }],
+        NOON,
+      )
+      expect(current.every((print) => prints.has(print))).toBe(true)
+    }
+  })
+
+  it('drops a closed group’s tags from the push registration, but still fetches it', async () => {
+    const mal = fakeSigner('mal')
+    const { engine, id, owner } = await ownerWith([await withDevices(mal, [])])
+    const mailbox = tagMailbox(owner)
+    const ringing = () =>
+      engine
+        .ringingSources()
+        .map((source): Source => ({ sender: undefined, secret: source.secret, kinds: ['letter'] }))
+    const before = await mailbox.ringingKey(ringing())
+    expect(engine.ringingSources().map((source) => source.space)).toEqual([id])
+    expect((await engine.leave(id)).ok).toBe(true)
+    expect(engine.group(id)?.status).toBe('closed')
+    expect(engine.ringingSources()).toEqual([])
+    expect(await mailbox.ringingKey(ringing())).not.toBe(before)
+    expect(await mailbox.tagsAhead(ringing(), NOON)).toEqual([])
+    expect(engine.sources().map((source) => source.space)).toEqual([id])
   })
 })
 
