@@ -237,12 +237,42 @@ describe('a group letter in', () => {
     const { engine, id, ann, ben, letter } = await owner()
     expect(engine.checkLetter(id, letter(ann, ann))).toBe('take')
     // Ben's letter signed by Ann's identity key, or from a device on nobody's list.
-    expect(engine.checkLetter(id, letter(ben, ann))).toBe('drop')
-    expect(engine.checkLetter(id, letter(ben, fakeSigner('mallory').id))).toBe('drop')
+    expect(engine.checkLetter(id, letter(ben, ann))).toBe('forged')
+    expect(engine.checkLetter(id, letter(ben, fakeSigner('mallory').id))).toBe('forged')
     expect(engine.checkLetter(id, letter(fakeSigner('rook').id, fakeSigner('rook').id))).toBe(
-      'drop',
+      'forged',
     )
     expect(engine.checkLetter('AAAAAAAAAAAAAAAAAAAAAAAAAA', letter(ann, ann))).toBe('wait')
+  })
+
+  it('is receipted to a member still in the group, and a departed one only for their leave', async () => {
+    const { engine, id, ann } = await owner()
+    expect(engine.recipientOf(id, ann, false)?.devices).toEqual([ann])
+    expect((await engine.remove(id, ann)).ok).toBe(true)
+    expect(engine.recipientOf(id, ann, false)).toBeUndefined()
+    expect(engine.recipientOf(id, ann)?.devices).toEqual([ann])
+  })
+
+  it('waits on a letter under a list, or from a sender, the chain held here has no add for yet', async () => {
+    const { engine, id, logs, ann, letter } = await owner()
+    const head = engine.listHead(id) as { epoch: number; seq: number }
+    const under = (one: Letter, list: { epoch: number; seq: number }): Letter => ({
+      ...one,
+      body: { ...(one.body as object), list },
+    })
+    // Ann writes under a list one past the chain held here: an add this device hasn't taken.
+    const ahead = under(letter(ann, ann), { epoch: head.epoch, seq: head.seq + 1 })
+    expect(engine.checkLetter(id, ahead)).toBe('wait')
+    // Sam writes as soon as he's added, before the add reaches this device.
+    const sam = fakeSigner('sam').id
+    logs.set(sam, emptyDeviceLog(sam))
+    const fromSam = under(letter(sam, sam), { epoch: head.epoch, seq: head.seq + 1 })
+    expect(engine.checkLetter(id, fromSam)).toBe('wait')
+    // The add comes: both count.
+    expect((await engine.add(id, sam)).ok).toBe(true)
+    expect(engine.listHead(id)).toEqual({ epoch: head.epoch, seq: head.seq + 1 })
+    expect(engine.checkLetter(id, fromSam)).toBe('take')
+    expect(engine.checkLetter(id, ahead)).toBe('take')
   })
 })
 

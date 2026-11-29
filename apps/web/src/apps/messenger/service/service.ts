@@ -477,7 +477,7 @@ export async function createMessenger(deps: MessengerDeps) {
           },
           onStored: (to, id, where) => {
             void letters?.stored(to, id, where).catch(() => undefined)
-            void groupLetters?.stored(id, where).catch(() => undefined)
+            void groupLetters?.stored(to, id, where).catch(() => undefined)
           },
         })
   /** Messages left at friends' Lighthouses while they're away, once friends are loaded. */
@@ -539,9 +539,9 @@ export async function createMessenger(deps: MessengerDeps) {
       if (groupsReady === undefined) throw new Error('groups not loaded')
       return groupsReady.resendTo(space, member, secret)
     },
-    groupLetterList: async (space, member) => {
+    groupLetterList: async (space, member, body) => {
       if (groupsReady === undefined) throw new Error('groups not loaded')
-      const devices = groupsReady.letterReput(space, member)
+      const devices = groupsReady.letterReput(space, member, body)
       if (devices === 'wait') throw new Error('the group waits')
       return { devices, keys: await groupLetterKeys(space, member, devices) }
     },
@@ -566,6 +566,8 @@ export async function createMessenger(deps: MessengerDeps) {
       // A group's chat: by whichever tags it came, it's taken by the group's rules alone.
       const group = groupOfLetter(letter.body)
       if (group !== undefined) return groupLetters?.take(group, letter, through) ?? false
+      // Under a group's tags anyone in it can say they're anyone: only a group's chat counts.
+      if (source.sender === undefined) return false
       if (letters === undefined) return true
       // Your own devices pass chats in `mail:sync` pages, never as letters.
       if (letter.sender === self) return true
@@ -927,7 +929,7 @@ export async function createMessenger(deps: MessengerDeps) {
     member: PeerId,
     letter: { readonly id: string; readonly body: Json },
     onStored: (where: readonly LighthouseAddress[]) => void,
-  ): Promise<'queued' | 'no-key' | 'no'> {
+  ): Promise<'stored' | 'queued' | 'no-key' | 'no'> {
     if (mailbox === undefined || closed) return 'no'
     const list = groups.letterRecipients(id).get(member) ?? []
     const to = groups.letterTo(id, member, list)
@@ -944,13 +946,15 @@ export async function createMessenger(deps: MessengerDeps) {
     const book = friend(member) !== undefined ? await mailBook(member) : undefined
     const where = groupLighthouses(member, to.lighthouses, book)
     if (where.length === 0) return 'no'
-    await mailbox.send(
+    const stored = await mailbox.send(
       'letter',
       { identity: member, secret, keys, lighthouses: where },
       letter.body,
       { id: letter.id, onStored },
     )
-    return closed ? 'no' : 'queued'
+    if (closed) return 'no'
+    // One no Lighthouse took yet waits in the outbox, put again at each mail check.
+    return stored ? 'stored' : 'queued'
   }
 
   /**
@@ -1004,9 +1008,13 @@ export async function createMessenger(deps: MessengerDeps) {
       .filter(mayReach)
   }
 
-  /** A receipt for a group letter: to its sender's devices by the group's book, under its tags. */
+  /**
+   * A receipt for a group letter: to its sender's devices by the group's book, under its tags.
+   * A chat letter's goes only to a member still in the group; a `mail:space` letter's goes to a
+   * departed one too, whose leave waits for it.
+   */
   async function groupReplyTo(source: GroupSource, letter: Letter) {
-    const found = groups.recipientOf(source.space, letter.sender)
+    const found = groups.recipientOf(source.space, letter.sender, letter.kind !== 'letter')
     if (found === undefined) return undefined
     const book = friend(letter.sender) !== undefined ? await mailBook(letter.sender) : undefined
     const keys = found.devices.flatMap((device) => {

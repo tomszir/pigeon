@@ -40,10 +40,14 @@ export interface RecipientsDeps {
   ) => (device: PeerId) => boolean
   /**
    * A group chat letter's devices as they are now (group-letters.ts): `member`'s active devices
-   * while they're in the group, none once they're out. Rejects while the group waits, so the
+   * while they're in the group and its `list` holds their newest add, none once they're out. Rejects while the group waits, so the
    * letter is kept and nothing is put.
    */
-  readonly groupLetterList?: (space: string, member: PeerId) => Promise<RecipientList>
+  readonly groupLetterList?: (
+    space: string,
+    member: PeerId,
+    body: unknown,
+  ) => Promise<RecipientList>
 }
 
 /** The group a chat letter's body is for: its `log` is `space:<id>`. */
@@ -124,7 +128,7 @@ export function createRecipients(deps: RecipientsDeps) {
     if (group !== undefined)
       return deps.groupLetterList === undefined
         ? { devices: [], keys: [] }
-        : deps.groupLetterList(group, to.identity)
+        : deps.groupLetterList(group, to.identity, letter.body)
     if (to.tags !== undefined) return undefined
     if (to.identity === self) {
       if (letter.kind === 'self' && isRemovalNotice(letter.body)) return undefined

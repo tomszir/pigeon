@@ -103,7 +103,13 @@ import {
   utcDate,
 } from '@pigeon/core'
 import type { Store } from '../../../platform/storage/storage.ts'
-import { groupLetterRecipients, groupLetterReput, type ListHead } from './group-letters.ts'
+import {
+  groupLetterRecipients,
+  groupLetterReput,
+  type LetterVerdict,
+  type ListHead,
+  listOfBody,
+} from './group-letters.ts'
 import type { GroupSpace, Spaces } from './spaces.ts'
 import {
   type DayCount,
@@ -320,7 +326,10 @@ interface Group {
   /** Per member, until when they're typing; and the presence they sent last. */
   readonly typing: Map<PeerId, number>
   readonly presence: Map<PeerId, SpacePresence>
-  /** Device-log heads a letter named that were asked for already, as `member/epoch/seq`. */
+  /**
+   * Device-log heads a letter named that were asked for already, as `member/epoch/seq`, and
+   * chains a letter was ahead of, as `chain/sender/epoch/seq`.
+   */
   readonly asked: Set<string>
 }
 
@@ -694,6 +703,30 @@ export async function createGroupSpaces(deps: GroupDeps) {
         carried: peer?.carried ?? new Set(),
         told: undefined,
       })
+    }
+    schedule(group)
+  }
+
+  /**
+   * A letter came from a sender, or under a list, this device's chain doesn't hold, or while
+   * you aren't in the group as held here: the owner's devices, and the sender's, are told this
+   * device's summary again, so the space they hold comes. Once per sender and chain head.
+   */
+  function askSummary(group: Group, sender: PeerId) {
+    const head = group.view.chain.at(-1)
+    const mark = `chain/${sender}/${head?.epoch ?? -1}/${head?.seq ?? 0}`
+    if (group.asked.has(mark)) return
+    group.asked.add(mark)
+    for (const member of new Set([group.held.space.owner, sender])) {
+      const log = member === self ? undefined : group.held.logs.get(member)
+      for (const device of log === undefined ? [] : deviceState(log).active.keys()) {
+        const peer = group.peers.get(device)
+        group.peers.set(device, {
+          known: peer?.known,
+          carried: peer?.carried ?? new Set(),
+          told: undefined,
+        })
+      }
     }
     schedule(group)
   }
@@ -1294,12 +1327,14 @@ export async function createGroupSpaces(deps: GroupDeps) {
     log: (id: string): ChatLog | undefined => known(id)?.log,
     /**
      * Where a member's mail goes by the group's book: the keys of their active devices and their
-     * statement's Lighthouses, for a receipt to one of their letters.
+     * statement's Lighthouses, for a receipt to one of their letters. None for a member who's out,
+     * unless `departed` (a leave's receipt).
      */
-    recipientOf(id: string, member: PeerId) {
+    recipientOf(id: string, member: PeerId, departed = true) {
       const group = known(id)
       const log = group?.held.logs.get(member)
       if (group === undefined || log === undefined) return undefined
+      if (!departed && !group.view.members.has(member)) return undefined
       const book = group.held.books.get(member)
       const devices = [...deviceState(log).active.keys()]
       const keys = devices.flatMap((device) => {
@@ -1525,11 +1560,14 @@ export async function createGroupSpaces(deps: GroupDeps) {
         return new Map()
       return groupLetterRecipients(group.view, group.held, me)
     },
-    /** The devices a chat letter to `member` is sealed to when put again; `wait` while it waits. */
-    letterReput(id: string, member: PeerId): readonly PeerId[] | 'wait' {
+    /**
+     * The devices a chat letter to `member` is sealed to when put again: none once its `list` no
+     * longer holds their newest add. `wait` while the group waits.
+     */
+    letterReput(id: string, member: PeerId, body: unknown): readonly PeerId[] | 'wait' {
       const group = known(id)
       if (group === undefined) return []
-      return groupLetterReput(group.view, group.held, me, member)
+      return groupLetterReput(group.view, group.held, me, member, listOfBody(body))
     },
     /**
      * Where a chat letter to `member`'s `devices` goes: the tags (as `mail:space` picks them), the
@@ -1578,24 +1616,39 @@ export async function createGroupSpaces(deps: GroupDeps) {
       return out
     },
     /**
-     * Whether a chat letter counts here: from an active device of someone the group names, and
-     * not ahead of the device log held for them, which is asked for meanwhile. You must be in the
-     * group, and it's never your own.
+     * Whether a chat letter counts here: from an active device of someone the group names, its
+     * sender that device's claimant, and not ahead of the device log held for them, which is
+     * asked for meanwhile. One that's under a list, or from a sender, this device's chain doesn't
+     * hold yet, or that comes while you aren't in the group as held here (an add of yours may be
+     * on its way), waits too, and this device's summary goes out, so what it lacks comes. One
+     * whose `from` isn't its sender's is forged: neither taken nor receipted.
      */
-    checkLetter(id: string, letter: Letter): 'take' | 'wait' | 'drop' {
+    checkLetter(id: string, letter: Letter): LetterVerdict {
       const group = known(id)
       // Not held yet: a welcome may still be on its way.
       if (group === undefined) return 'wait'
-      if (!isLive(group) || letter.sender === self || letter.from === signer.id) return 'drop'
-      if (!rootsOf(group).has(letter.sender)) return 'drop'
+      if (letter.sender === self || letter.from === signer.id) return 'forged'
+      if (group.view.status === 'closed') return 'drop'
+      if (!rootsOf(group).has(letter.sender)) {
+        askSummary(group, letter.sender)
+        return 'wait'
+      }
       const log = group.held.logs.get(letter.sender)
       if (log === undefined || newerHead(letter.head, deviceLogHead(log))) {
         askLog(group, letter.sender, letter.head)
         return 'wait'
       }
-      if (!deviceState(log).active.has(letter.from)) return 'drop'
+      if (!deviceState(log).active.has(letter.from)) return 'forged'
+      const list = listOfBody(letter.body)
+      const listed =
+        list !== undefined &&
+        group.view.chain.some((entry) => entry.epoch === list.epoch && entry.seq === list.seq)
+      if (!isLive(group) || !listed) {
+        askSummary(group, letter.sender)
+        return 'wait'
+      }
       // An identity key the group names writes for that identity alone.
-      return claimsOf(group)(letter.from).includes(letter.sender) ? 'take' : 'drop'
+      return claimsOf(group)(letter.from).includes(letter.sender) ? 'take' : 'forged'
     },
     /**
      * Entries that came by letter, or in a page from another of your devices, into a group's

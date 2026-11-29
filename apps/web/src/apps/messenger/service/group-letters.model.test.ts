@@ -56,7 +56,7 @@ import {
 import { fakeCrypto, fakeSealCrypto, fakeSigner } from '@pigeon/core/testing'
 import { describe, expect, it } from 'vitest'
 import { createMemoryStore } from '../../../platform/storage/memory-storage.ts'
-import { groupLetterRecipients, groupLetterReput } from './group-letters.ts'
+import { groupLetterRecipients, groupLetterReput, listOfBody } from './group-letters.ts'
 import { createMailbox, RESEND_AFTER_MS } from './mailbox.ts'
 import type { Outgoing } from './outbox.ts'
 
@@ -291,9 +291,24 @@ async function play(seed: number, steps: number) {
     ])
 
   /** What a blob to `member` may open for, as the first copy holds the group now. */
-  function allowed(copy: Copy, member: PeerId): Set<PeerId> {
+  function allowed(copy: Copy, member: PeerId, list?: { epoch: number; seq: number }): Set<PeerId> {
     if (copy.view.status !== 'open' || !copy.view.members.has(me.identity)) return new Set()
     if (member === me.identity || !copy.view.members.has(member)) return new Set()
+    // Put again: never to a member added again after the list the letter was written under.
+    if (list !== undefined) {
+      const at = copy.view.chain.findIndex(
+        (entry) => entry.epoch === list.epoch && entry.seq === list.seq,
+      )
+      const incs = copy.view.members.get(member)?.incs ?? []
+      const added =
+        member === copy.view.owner
+          ? -1
+          : copy.view.chain.findLastIndex(
+              (entry) =>
+                entry.kind === 'add' && entry.member === member && incs.includes(entry.inc),
+            )
+      if (at < 0 || added > at || (member !== copy.view.owner && added < 0)) return new Set()
+    }
     const log = copy.held.logs.get(member)
     if (log === undefined) return new Set()
     const named = roots(copy.held)
@@ -323,7 +338,6 @@ async function play(seed: number, steps: number) {
         failures.push(`step ${step}: a put under a tag for nobody in the group`)
         return { ok: true, value: { type: 'stored' } } as never
       }
-      const may = allowed(first, to)
       for (const device of devices.keys()) {
         const open = await openMail(crypto, seal, seal.sealer(device), request.blob, {
           to,
@@ -332,6 +346,7 @@ async function play(seed: number, steps: number) {
         })
         if (!open.ok) continue
         const id = open.value.letter.id
+        const may = allowed(first, to, listOfBody(open.value.letter.body))
         if (!may.has(device))
           failures.push(
             `step ${step}: ${nameOf(device)} opens letter ${id} to ${nameOf(to)}, allowed only ${[...may].map(nameOf).join(', ') || 'nobody'}`,
@@ -358,7 +373,13 @@ async function play(seed: number, steps: number) {
     stopped: () => false,
     head: () => deviceLogHead(owner.log),
     listOf: async (letter) => {
-      const devicesNow = groupLetterReput(first.view, first.held, me, letter.to.identity)
+      const devicesNow = groupLetterReput(
+        first.view,
+        first.held,
+        me,
+        letter.to.identity,
+        listOfBody(letter.body),
+      )
       if (devicesNow === 'wait') throw new Error('waiting')
       return {
         devices: devicesNow,
@@ -382,7 +403,9 @@ async function play(seed: number, steps: number) {
         return key === undefined ? [] : [key]
       })
       if (sealing.length === 0) continue
-      const body = { log: `space:${space.space}`, entries: [], list: { epoch: 0, seq: 1 } }
+      const head = first.view.chain.at(-1)
+      const under = head === undefined ? { epoch: 0, seq: 1 } : { epoch: head.epoch, seq: head.seq }
+      const body = { log: `space:${space.space}`, entries: [], list: under }
       await mailbox.send(
         'letter',
         { identity: member, secret: secretText, keys: sealing, lighthouses: [LIGHTHOUSE] },
@@ -399,7 +422,7 @@ async function play(seed: number, steps: number) {
       if (letter.putAt + RESEND_AFTER_MS <= now) continue
       if (first.view.status === 'waiting') continue
       // Worked out here, not by the code under test: its active devices as held now.
-      const devicesNow = [...allowed(first, letter.to.identity)]
+      const devicesNow = [...allowed(first, letter.to.identity, listOfBody(letter.body))]
       const sealed = sorted(letter.to.keys.map((key) => key.device))
       if (JSON.stringify(sealed) !== JSON.stringify(sorted(devicesNow)))
         failures.push(

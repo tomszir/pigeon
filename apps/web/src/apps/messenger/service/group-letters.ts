@@ -9,16 +9,23 @@
 // - A letter's body is `{ log: "space:<id>", entries, list }`, where `list` is the chain head
 //   `{ epoch, seq }` its entries were written under. A member is mailed only what was written
 //   under a list that already held their add: nothing from before they joined, or from while
-//   they were out. Their devices see the rest as the gap explained.
-// - A put again keeps the members it was first sealed to, less anyone out since, with their
-//   devices worked out again from their newest log (`groupLetterReput`).
-// - A member has a message once one of their devices receipted a letter carrying it, or one of
-//   their devices' syncs in the room said it holds it. Until then each message says who it's
-//   mailed to, and who it isn't mailed to yet.
+//   they were out. Their devices see the rest as the gap explained. A message's list is kept as
+//   it's written, never behind a put, and one with none kept is never mailed. One letter never
+//   spans two lists.
+// - A put again keeps the members it was first sealed to, less anyone out since or added again
+//   after its `list`, with their devices worked out again from their newest log
+//   (`groupLetterReput`).
+// - Per member, at most MAX_LETTERS_WAITING letters wait for receipts: one away waits for some,
+//   and the others go on being mailed. A member whose blob can't go stops there for this run.
+// - A member has a message once one of their devices that the mailbox waited on receipted a
+//   letter carrying it, or one of their devices' syncs in the room said it holds it. Until then
+//   each message says who it's mailed to (a Lighthouse took their blob), and who it isn't
+//   mailed to yet.
 // - A letter that comes in counts by its sender's device-log `head`: one naming a newer head than
-//   the log held for them is left untaken until it arrives (group-spaces.ts asks for it). Its
-//   entries are taken with the room's checks: a departed member's only up to their cut, and each
-//   device as its claimant's.
+//   the log held for them is left untaken until it arrives (group-spaces.ts asks for it), as is
+//   one under a list or from a sender this device's chain doesn't hold yet. One whose `from`
+//   isn't its sender's is neither taken nor receipted. Its entries are taken with the room's
+//   checks: a departed member's only up to their cut, and each device as its claimant's.
 import {
   base32Decode,
   base32Encode,
@@ -148,29 +155,59 @@ export function groupLetterRecipients(
 /**
  * The devices a group letter to `member` is sealed to when put again (ADR-0066, Events): its
  * members were fixed when first sealed, less anyone out since, and their devices are worked out
- * again from their newest log. None once they're out or the group closed; `wait` while it waits
- * after an owner recovery, when nothing is sealed but nothing is dropped either.
+ * again from their newest log. None once they're out or the group closed, and none when the
+ * letter's `list` doesn't hold their newest live `add` (they were removed and added again since
+ * it was first sealed, so it carries what was written while they were out). `wait` while it
+ * waits after an owner recovery, when nothing is sealed but nothing is dropped either.
  */
 export function groupLetterReput(
   view: SpaceView,
   held: SpaceHeld,
   me: SpaceSelf,
   member: PeerId,
+  list: ListHead | undefined,
 ): readonly PeerId[] | 'wait' {
   if (view.status === 'waiting') return 'wait'
+  if (list === undefined || !listHolds(view, list, member)) return []
   return groupLetterRecipients(view, held, me).get(member) ?? []
 }
 
+/** Whether `list` is in the chain that counts, at or after `member`'s newest live `add`. */
+export function listHolds(view: SpaceView, list: ListHead, member: PeerId): boolean {
+  const at = view.chain.findIndex((entry) => entry.epoch === list.epoch && entry.seq === list.seq)
+  if (at < 0) return false
+  if (member === view.owner) return true
+  const incs = new Set(view.members.get(member)?.incs ?? [])
+  const added = view.chain.findLastIndex(
+    (entry) => entry.kind === 'add' && entry.member === member && incs.has(entry.inc),
+  )
+  return added >= 0 && at >= added
+}
+
+/** A group chat letter's `list`, when its body names one. */
+export function listOfBody(body: unknown): ListHead | undefined {
+  const list = (body as { list?: unknown } | null)?.list
+  return isListHead(list) ? list : undefined
+}
+
 // --- What this device keeps -----------------------------------------------------------------
+
+/** One member's blob of a letter sent: the sequences of this device's entries it carried. */
+interface SentBlob {
+  readonly from: number
+  readonly upTo: number
+  /** A Lighthouse took it, on its first put or a later one. Until then it isn't mailed. */
+  readonly stored?: true
+}
 
 /** One letter sent: one blob per member, under one id. */
 interface SentLetter {
   readonly id: string
   readonly at: number
   readonly list: ListHead
-  /** Per member: the sequences of this device's entries their blob carried. */
-  readonly to: Readonly<Record<PeerId, { readonly from: number; readonly upTo: number }>>
-  /** Members one of whose devices receipted it. */
+  /** Per member: their blob. */
+  readonly to: Readonly<Record<PeerId, SentBlob>>
+  /** Members one of whose awaited devices receipted it. */
   readonly received: readonly PeerId[]
   /** The Lighthouses that took it, by name. */
   readonly where: readonly string[]
@@ -199,6 +236,12 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 const isCount = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 
+const isBlob = (value: unknown): value is SentBlob =>
+  isRecord(value) &&
+  isCount(value['from']) &&
+  isCount(value['upTo']) &&
+  (value['stored'] === undefined || value['stored'] === true)
+
 /** A stored state, read as untrusted: anything that doesn't hold is left out. */
 function readState(value: unknown): GroupLetterState {
   if (!isRecord(value)) return EMPTY
@@ -213,15 +256,23 @@ function readState(value: unknown): GroupLetterState {
     ? Object.fromEntries(Object.entries(value['held']).map(([member, by]) => [member, counts(by)]))
     : {}
   const sent = Array.isArray(value['sent'])
-    ? (value['sent'] as unknown[]).filter(
-        (letter): letter is SentLetter =>
-          isRecord(letter) &&
-          typeof letter['id'] === 'string' &&
-          isCount(letter['at']) &&
-          isListHead(letter['list']) &&
-          isRecord(letter['to']) &&
-          Array.isArray(letter['received']) &&
-          Array.isArray(letter['where']),
+    ? (value['sent'] as unknown[]).flatMap((letter): SentLetter[] =>
+        isRecord(letter) &&
+        typeof letter['id'] === 'string' &&
+        isCount(letter['at']) &&
+        isListHead(letter['list']) &&
+        isRecord(letter['to']) &&
+        Array.isArray(letter['received']) &&
+        Array.isArray(letter['where'])
+          ? [
+              {
+                ...(letter as unknown as SentLetter),
+                to: Object.fromEntries(
+                  Object.entries(letter['to']).filter(([, blob]) => isBlob(blob)),
+                ) as SentLetter['to'],
+              },
+            ]
+          : [],
       )
     : []
   const arrived = isRecord(value['arrived'])
@@ -248,9 +299,12 @@ function readState(value: unknown): GroupLetterState {
 export interface GroupDelivery {
   /** Members who have it: one of their devices receipted it, or said in a sync it holds it. */
   readonly has: readonly PeerId[]
-  /** Members it's been mailed to who aren't known to have it yet. */
+  /** Members whose blob carrying it a Lighthouse took, who aren't known to have it yet. */
   readonly mailed: readonly PeerId[]
-  /** Members it isn't mailed to yet: "Not mailed to Sam yet". Only for this device's messages. */
+  /**
+   * Members it isn't mailed to yet: "Not mailed to Sam yet" (no key, or no Lighthouse took it so
+   * far). Only for this device's messages.
+   */
   readonly notMailed: readonly PeerId[]
   /** Members added after the list it was written under: the gap, explained. */
   readonly joinedAfter: readonly PeerId[]
@@ -261,6 +315,13 @@ export interface GroupDelivery {
   /** It's waiting its few seconds, or being sealed and put now. */
   readonly sealing?: boolean
 }
+
+/**
+ * Whether a group letter in counts: taken, left for later (a newer device log, or the add or
+ * list it's under, is asked for), dropped (it can count nowhere), or forged (its sender isn't
+ * who sent it: neither taken nor receipted).
+ */
+export type LetterVerdict = 'take' | 'wait' | 'drop' | 'forged'
 
 /** What group-letters asks group-spaces of a group. */
 export interface GroupLetterSide {
@@ -276,8 +337,8 @@ export interface GroupLetterSide {
   addedAt(id: string): ReadonlyMap<PeerId, number>
   /** Members with a proved connection in the group's rooms now. */
   online(id: string): readonly PeerId[]
-  /** Whether a letter in counts: taken, left for later (a newer device log is asked for), or dropped. */
-  check(id: string, letter: Letter): 'take' | 'wait' | 'drop'
+  /** Whether a letter in counts. */
+  check(id: string, letter: Letter): LetterVerdict
   /** Merges entries into the chat with the room's checks; false when it can't yet. */
   takeEntries(id: string, entries: readonly LogEntry[]): Promise<boolean>
 }
@@ -292,16 +353,19 @@ export interface GroupLettersDeps {
   readonly stopped: () => boolean
   readonly groups: GroupLetterSide
   /**
-   * Seals one member's blob of a letter to their devices and leaves it: `queued` once it's in the
-   * outbox, `no-key` when none of their devices has a key yet, `no` when it can't go now.
+   * Seals one member's blob of a letter to their devices and leaves it: `stored` once a
+   * Lighthouse took it, `queued` once it's in the outbox only (put again at each mail check),
+   * `no-key` when none of their devices has a key yet, `no` when it can't go now.
    */
   readonly seal: (
     id: string,
     member: PeerId,
     letter: { readonly id: string; readonly body: Json },
     onStored: (where: readonly LighthouseAddress[]) => void,
-  ) => Promise<'queued' | 'no-key' | 'no'>
+  ) => Promise<'stored' | 'queued' | 'no-key' | 'no'>
 }
+
+const spell = (list: ListHead) => `${list.epoch}/${list.seq}`
 
 export function createGroupLetters(deps: GroupLettersDeps) {
   const { store } = deps
@@ -313,12 +377,19 @@ export function createGroupLetters(deps: GroupLettersDeps) {
   const mailing = new Set<string>()
   const asked = new Set<string>()
   /**
-   * Letters left for a newer device log of their sender's, by group, then sender and id: tried
-   * again after each mail check, so they needn't wait for their next put. The mailbox looks at
-   * one again only when it's put again, which is when its receipt goes.
+   * Per group: this device's highest entry when this run first looked at it. One at or below it
+   * with no list keeps none: the head now may be newer than the one it was written under.
+   */
+  const floors = new Map<string, number>()
+  /**
+   * Letters left until their sender's newer device log, add or list comes, by group, then
+   * sender, device and id: tried again after each mail check, so they needn't wait for their
+   * next put. The mailbox looks at one again only when it's put again, which is when its
+   * receipt goes.
    */
   const left = new Map<string, Map<string, { letter: Letter; through: LighthouseAddress }>>()
 
+  // One mail run at a time: it waits on the Lighthouses.
   let queue: Promise<unknown> = Promise.resolve()
   const serial = <T>(run: () => Promise<T>): Promise<T> => {
     const next = queue.then(run, run)
@@ -326,7 +397,12 @@ export function createGroupLetters(deps: GroupLettersDeps) {
     return next
   }
 
+  const ownEntries = (id: string) =>
+    (deps.groups.chat(id)?.entries ?? []).filter((entry) => entry.author === deps.device)
+  const ownHigh = (id: string) => ownEntries(id).at(-1)?.seq ?? 0
+
   function load(id: string): Promise<GroupLetterState> {
+    if (!floors.has(id)) floors.set(id, ownHigh(id))
     const have = known.get(id)
     if (have !== undefined) return Promise.resolve(have)
     let pending = loading.get(id)
@@ -341,35 +417,68 @@ export function createGroupLetters(deps: GroupLettersDeps) {
     }
     return pending
   }
-  async function save(id: string, next: GroupLetterState) {
+
+  // Writes to the store, per group, in order, each of what's known then: never behind a put.
+  const writing = new Map<string, Promise<unknown>>()
+  function persist(id: string): Promise<void> {
+    const next = (writing.get(id) ?? Promise.resolve()).then(async () => {
+      const state = known.get(id)
+      if (state === undefined || forgotten.has(id) || deps.stopped()) return
+      await store.set(key(id), state as unknown as Json)
+    })
+    writing.set(
+      id,
+      next.catch(() => undefined),
+    )
+    return next
+  }
+
+  /** Changes a group's state at once, from what's known now, and has it written. */
+  async function change(id: string, edit: (state: GroupLetterState) => GroupLetterState) {
+    const loaded = await load(id)
     if (forgotten.has(id)) return
-    const kept: GroupLetterState = {
+    const before = known.get(id) ?? loaded
+    const next = edit(before)
+    if (next === before) return
+    known.set(id, {
       ...next,
       sent: next.sent.slice(-MAX_SENT_KEPT),
       arrived: Object.fromEntries(Object.entries(next.arrived).slice(-MAX_ARRIVED_KEPT)),
       lists: Object.fromEntries(Object.entries(next.lists).slice(-MAX_LISTS_KEPT)),
-    }
-    known.set(id, kept)
+    })
     bump((n) => n + 1)
-    if (!deps.stopped()) await store.set(key(id), kept as unknown as Json)
+    await persist(id)
   }
-  const update = (id: string, change: (state: GroupLetterState) => GroupLetterState) =>
-    serial(async () => save(id, change(await load(id))))
-
-  const ownEntries = (id: string) =>
-    (deps.groups.chat(id)?.entries ?? []).filter((entry) => entry.author === deps.device)
 
   const good = (letter: SentLetter, member: PeerId) =>
     letter.received.includes(member) || letter.at + MAX_MAIL_MS > deps.now()
 
+  /** How far `member` is known to hold this device's entries, by the room or a sync. */
+  const given = (state: GroupLetterState, member: PeerId) =>
+    Math.max(state.delivered[member] ?? 0, state.held[member]?.[deps.device] ?? 0)
+
   /** How far `member` is given, or mailed, this device's entries. */
   function covered(state: GroupLetterState, member: PeerId): number {
-    let high = Math.max(state.delivered[member] ?? 0, state.held[member]?.[deps.device] ?? 0)
+    let high = given(state, member)
     for (const letter of state.sent) {
       const to = letter.to[member]
       if (to !== undefined && good(letter, member)) high = Math.max(high, to.upTo)
     }
     return high
+  }
+
+  /** Letters to `member` still out: not receipted, not overtaken by a sync, not expired. */
+  function outTo(state: GroupLetterState, member: PeerId): number {
+    const had = given(state, member)
+    return state.sent.filter((letter) => {
+      const to = letter.to[member]
+      return (
+        to !== undefined &&
+        to.upTo > had &&
+        !letter.received.includes(member) &&
+        letter.at + MAX_MAIL_MS > deps.now()
+      )
+    }).length
   }
 
   /**
@@ -381,7 +490,7 @@ export function createGroupLetters(deps: GroupLettersDeps) {
     const index = new Map<string, number | undefined>()
     return (list, member) => {
       if (list === undefined) return false
-      const spelled = `${list.epoch}/${list.seq}`
+      const spelled = spell(list)
       if (!index.has(spelled)) index.set(spelled, deps.groups.indexOf(id, list))
       const at = index.get(spelled)
       const from = added.get(member)
@@ -389,49 +498,71 @@ export function createGroupLetters(deps: GroupLettersDeps) {
     }
   }
 
-  const outstanding = (state: GroupLetterState) =>
-    state.sent.filter(
-      (letter) =>
-        letter.at + MAX_MAIL_MS > deps.now() &&
-        Object.keys(letter.to).some((member) => !letter.received.includes(member)),
-    ).length
+  /**
+   * What of this device's entries each member who isn't in the room lacks, by `seq`: none for a
+   * member with as many letters out as are kept waiting, who waits for some to be receipted.
+   */
+  function dueIn(id: string, state: GroupLetterState): Map<PeerId, Set<number>> {
+    const due = new Map<PeerId, Set<number>>()
+    const recipients = deps.groups.recipients(id)
+    if (recipients.size === 0) return due
+    const online = new Set(deps.groups.online(id))
+    const own = ownEntries(id)
+    const owed = owedIn(id)
+    for (const member of recipients.keys()) {
+      if (online.has(member) || outTo(state, member) >= MAX_LETTERS_WAITING) continue
+      const from = covered(state, member)
+      const missing = own.filter(
+        (entry) => entry.seq > from && owed(state.lists[String(entry.seq)], member),
+      )
+      if (missing.length > 0) due.set(member, new Set(missing.map((entry) => entry.seq)))
+    }
+    return due
+  }
 
-  /** Mails each member what of this device's entries they lack, a batch at a time. */
-  const mail = (id: string) =>
-    serial(async () => {
-      if (deps.stopped() || forgotten.has(id)) return
-      const recipients = deps.groups.recipients(id)
-      if (recipients.size === 0) return
-      let state = await load(id)
-      const online = new Set(deps.groups.online(id))
-      const own = ownEntries(id)
-      const owed = owedIn(id)
-      const due = new Map<PeerId, Set<number>>()
-      for (const member of recipients.keys()) {
-        if (online.has(member)) continue
-        const from = covered(state, member)
-        const missing = own.filter(
-          (entry) => entry.seq > from && owed(state.lists[String(entry.seq)], member),
-        )
-        if (missing.length > 0) due.set(member, new Set(missing.map((entry) => entry.seq)))
-      }
-      const wanted = own.filter((entry) => [...due.values()].some((set) => set.has(entry.seq)))
-      const batches = batchEntries(wanted, MAX_LETTER_BYTES).flatMap((batch) => {
+  /** Entries in batches a letter carries: never two lists in one, nor too many or too big. */
+  function batchesOf(entries: readonly LogEntry[], lists: GroupLetterState['lists']) {
+    const runs: LogEntry[][] = []
+    let spelled: string | undefined
+    for (const entry of entries) {
+      const list = lists[String(entry.seq)]
+      if (list === undefined) continue
+      if (spell(list) !== spelled || runs.length === 0) runs.push([])
+      spelled = spell(list)
+      runs.at(-1)?.push(entry)
+    }
+    return runs.flatMap((run) =>
+      batchEntries(run, MAX_LETTER_BYTES).flatMap((batch) => {
         const out: (readonly LogEntry[])[] = []
         for (let i = 0; i < batch.length; i += MAX_LETTER_ENTRIES)
           out.push(batch.slice(i, i + MAX_LETTER_ENTRIES))
         return out
-      })
-      for (const batch of batches) {
-        if (outstanding(state) >= MAX_LETTERS_WAITING) return
-        const last = batch.at(-1)
-        if (last === undefined) return
-        const list = state.lists[String(last.seq)] ?? deps.groups.head(id)
-        if (list === undefined) return
+      }),
+    )
+  }
+
+  /**
+   * Mails each member what of this device's entries they lack, a batch at a time, oldest first.
+   * A member whose blob can't go stops there, so what they're mailed runs on with no gap, and the
+   * rest waits for the next run.
+   */
+  const mail = (id: string) =>
+    serial(async () => {
+      if (deps.stopped() || forgotten.has(id)) return
+      const start = await load(id)
+      const due = dueIn(id, start)
+      const out = new Map([...due.keys()].map((member) => [member, outTo(start, member)]))
+      const own = ownEntries(id)
+      const wanted = own.filter((entry) => [...due.values()].some((set) => set.has(entry.seq)))
+      for (const batch of batchesOf(wanted, start.lists)) {
+        if (due.size === 0) return
+        const list = start.lists[String(batch[0]?.seq)]
+        if (list === undefined) continue
         const letterId = base32Encode(deps.random(10))
         const where: string[] = []
-        const to: Record<PeerId, { from: number; upTo: number }> = {}
-        for (const [member, seqs] of due) {
+        const storedFor = new Set<PeerId>()
+        const to: Record<PeerId, SentBlob> = {}
+        for (const [member, seqs] of [...due]) {
           // Each member's blob carries only what's theirs: its own content key, its own entries.
           const theirs = batch.filter((entry) => seqs.has(entry.seq))
           const first = theirs[0]
@@ -442,31 +573,39 @@ export function createGroupLetters(deps: GroupLettersDeps) {
             entries: theirs.map((entry) => ({ ...entry })),
             list: { epoch: list.epoch, seq: list.seq },
           } as unknown as Json
-          const sealed = await deps.seal(id, member, { id: letterId, body }, (stored) =>
-            where.push(...stored.map((address) => address.name)),
-          )
+          const sealed = await deps.seal(id, member, { id: letterId, body }, (stored) => {
+            if (stored.length > 0) storedFor.add(member)
+            where.push(...stored.map((address) => address.name))
+          })
           if (deps.stopped()) return
-          if (sealed === 'queued') to[member] = { from: first.seq, upTo: end.seq }
+          if (sealed !== 'stored' && sealed !== 'queued') {
+            due.delete(member)
+            continue
+          }
+          const stored = sealed === 'stored' || storedFor.has(member)
+          to[member] = { from: first.seq, upTo: end.seq, ...(stored ? { stored: true } : {}) }
+          const count = (out.get(member) ?? 0) + 1
+          out.set(member, count)
+          if (count >= MAX_LETTERS_WAITING) due.delete(member)
         }
         if (Object.keys(to).length === 0) continue
         const sent: SentLetter = { id: letterId, at: deps.now(), list, to, received: [], where }
-        state = { ...state, sent: [...state.sent, sent] }
-        await save(id, state)
+        await change(id, (state) => ({ ...state, sent: [...state.sent, sent] }))
       }
     })
 
-  /** Whether any member who isn't in the room lacks something of this device's. */
-  async function lacking(id: string): Promise<boolean> {
-    const recipients = deps.groups.recipients(id)
-    if (recipients.size === 0) return false
-    const state = await load(id)
-    const online = new Set(deps.groups.online(id))
-    const own = ownEntries(id)
-    const owed = owedIn(id)
-    return [...recipients.keys()].some((member) => {
-      if (online.has(member)) return false
-      const from = covered(state, member)
-      return own.some((entry) => entry.seq > from && owed(state.lists[String(entry.seq)], member))
+  /** Mails what's due in a few seconds, once, unless a run is waiting already. */
+  function schedule(id: string) {
+    if (waiting.has(id)) return
+    waiting.add(id)
+    bump((n) => n + 1)
+    void deps.sleep(LETTER_WAIT_MS).then(async () => {
+      waiting.delete(id)
+      mailing.add(id)
+      await mail(id).catch(() => undefined)
+      mailing.delete(id)
+      bump((n) => n + 1)
+      if (asked.delete(id)) void resume(id).catch(() => undefined)
     })
   }
 
@@ -500,7 +639,7 @@ export function createGroupLetters(deps: GroupLettersDeps) {
       return !had.has(key) && (carried.get(key) ?? []).some((entry) => sameEntry(held, entry))
     })
     if (arrived.length > 0)
-      void update(id, (state) => ({
+      void change(id, (state) => ({
         ...state,
         arrived: {
           ...state.arrived,
@@ -508,8 +647,29 @@ export function createGroupLetters(deps: GroupLettersDeps) {
             arrived.map((entry) => [entryKey(entry), { through: through.name, list }]),
           ),
         },
-      }))
+      })).catch(() => undefined)
     return true
+  }
+
+  /**
+   * After a mail check, a member leaving the room, and when Pigeon starts: letters left are
+   * tried again, and anything of this device's a member who isn't in the room lacks, and no
+   * letter carries, is mailed. Nothing is given a list here: one it lacks stays unmailed.
+   */
+  async function resume(id: string) {
+    if (deps.stopped() || forgotten.has(id)) return
+    for (const [kept, { letter, through }] of left.get(id) ?? []) {
+      const verdict = deps.groups.check(id, letter)
+      if (verdict === 'wait') continue
+      left.get(id)?.delete(kept)
+      if (verdict === 'take') await takeNow(id, letter, through).catch(() => undefined)
+    }
+    if (mailing.has(id)) {
+      asked.add(id)
+      return
+    }
+    if (waiting.has(id)) return
+    if (dueIn(id, await load(id)).size > 0) schedule(id)
   }
 
   return {
@@ -517,29 +677,33 @@ export function createGroupLetters(deps: GroupLettersDeps) {
     busy: () => waiting.size > 0 || mailing.size > 0,
 
     /**
-     * This device wrote in the group: the message remembers the list it was written under. Who's
-     * in the room gets it there, and counts as given it once they've stayed a moment; everyone
-     * else gets a letter in a moment.
+     * This device wrote in the group: the message remembers the list it's under now, kept at
+     * once, whatever is being put. Who's in the room gets it there, and counts as given it once
+     * they've stayed a moment; everyone else gets a letter in a moment.
      */
     wrote(id: string) {
-      const last = ownEntries(id).at(-1)
+      const own = ownEntries(id)
+      const last = own.at(-1)
       if (last === undefined) return
+      if (!floors.has(id)) floors.set(id, last.seq - 1)
+      const floor = floors.get(id) ?? last.seq - 1
+      // What it's under is read now, as are the entries written since this run began.
       const head = deps.groups.head(id)
-      void update(id, (state) => {
-        if (head === undefined) return state
-        const lists = { ...state.lists }
-        // Every message of this device's that has no list yet was written under this one.
-        for (const entry of ownEntries(id))
-          if (lists[String(entry.seq)] === undefined && entry.seq > lastListed(state))
-            lists[String(entry.seq)] = head
-        return { ...state, lists }
-      })
+      const fresh = own.filter((entry) => entry.seq > floor).map((entry) => String(entry.seq))
+      if (head !== undefined)
+        void change(id, (state) => {
+          const unlisted = fresh.filter((seq) => state.lists[seq] === undefined)
+          if (unlisted.length === 0) return state
+          const lists = { ...state.lists }
+          for (const seq of unlisted) lists[seq] = head
+          return { ...state, lists }
+        }).catch(() => undefined)
       const present = new Set(deps.groups.online(id))
       if (present.size > 0)
         void deps.sleep(DELIVERED_AFTER_MS).then(() => {
           const still = deps.groups.online(id).filter((member) => present.has(member))
           if (still.length === 0) return
-          void update(id, (state) => ({
+          return change(id, (state) => ({
             ...state,
             delivered: {
               ...state.delivered,
@@ -547,19 +711,9 @@ export function createGroupLetters(deps: GroupLettersDeps) {
                 still.map((member) => [member, Math.max(state.delivered[member] ?? 0, last.seq)]),
               ),
             },
-          }))
+          })).catch(() => undefined)
         })
-      if (waiting.has(id)) return
-      waiting.add(id)
-      bump((n) => n + 1)
-      void deps.sleep(LETTER_WAIT_MS).then(async () => {
-        waiting.delete(id)
-        mailing.add(id)
-        await mail(id).catch(() => undefined)
-        mailing.delete(id)
-        bump((n) => n + 1)
-        if (asked.delete(id)) void this.resume(id)
-      })
+      schedule(id)
     },
 
     /**
@@ -571,8 +725,8 @@ export function createGroupLetters(deps: GroupLettersDeps) {
       const top = new Map<string, number>()
       for (const entry of deps.groups.chat(id)?.entries ?? [])
         top.set(entry.author, Math.max(top.get(entry.author) ?? 0, entry.seq))
-      const last = ownEntries(id).at(-1)?.seq ?? 0
-      void update(id, (state) => {
+      const last = ownHigh(id)
+      void change(id, (state) => {
         const before = state.held[member] ?? {}
         const next: Record<PeerId, number> = { ...before }
         for (const [author, claimed] of Object.entries(have)) {
@@ -585,52 +739,56 @@ export function createGroupLetters(deps: GroupLettersDeps) {
           held: { ...state.held, [member]: next },
           delivered: { ...state.delivered, [member]: Math.max(state.delivered[member] ?? 0, last) },
         }
-      })
+      }).catch(() => undefined)
     },
 
-    /** A receipt for letter `letterId` came from one of `sender`'s devices. */
-    async receipted(sender: PeerId, letterId: string): Promise<void> {
+    /**
+     * A receipt for letter `letterId` came from a device of `member`'s that the mailbox waited
+     * on for their blob of it: no other receipt comes here, so no member can say another has it.
+     */
+    async receipted(member: PeerId, letterId: string): Promise<void> {
       for (const id of [...known.keys()]) {
-        const state = known.get(id)
-        const letter = state?.sent.find((one) => one.id === letterId)
-        if (letter?.to[sender] === undefined || letter.received.includes(sender)) continue
-        await update(id, (current) => ({
-          ...current,
-          sent: current.sent.map((one) =>
-            one.id === letterId && !one.received.includes(sender)
-              ? { ...one, received: [...one.received, sender] }
+        const letter = known.get(id)?.sent.find((one) => one.id === letterId)
+        if (letter?.to[member] === undefined || letter.received.includes(member)) continue
+        await change(id, (state) => ({
+          ...state,
+          sent: state.sent.map((one) =>
+            one.id === letterId && !one.received.includes(member)
+              ? { ...one, received: [...one.received, member] }
               : one,
           ),
         }))
       }
     },
 
-    /** A letter waiting for receipts was put again, at `where`. */
-    stored: (letterId: string, where: readonly LighthouseAddress[]) =>
-      serial(async () => {
-        for (const [id, state] of known) {
-          if (!state.sent.some((one) => one.id === letterId)) continue
-          await save(id, {
-            ...state,
-            sent: state.sent.map((one) =>
-              one.id === letterId
-                ? {
-                    ...one,
-                    where: [...new Set([...one.where, ...where.map((address) => address.name)])],
-                  }
-                : one,
-            ),
-          })
-        }
-      }),
+    /** `member`'s blob of a letter waiting for receipts was put again, and `where` took it. */
+    async stored(member: PeerId, letterId: string, where: readonly LighthouseAddress[]) {
+      if (where.length === 0) return
+      for (const id of [...known.keys()]) {
+        const letter = known.get(id)?.sent.find((one) => one.id === letterId)
+        if (letter?.to[member] === undefined) continue
+        await change(id, (state) => ({
+          ...state,
+          sent: state.sent.map((one) => {
+            const blob = one.to[member]
+            if (one.id !== letterId || blob === undefined) return one
+            return {
+              ...one,
+              to: { ...one.to, [member]: { ...blob, stored: true } },
+              where: [...new Set([...one.where, ...where.map((address) => address.name)])],
+            }
+          }),
+        }))
+      }
+    },
 
     /**
      * Takes a group letter in: true once it's been looked at, false to leave it for the next look
-     * (a newer device log of its sender's is on its way, or the chat can't take it yet).
+     * (a newer device log, add or list is on its way, the chat can't take it yet, or it's forged).
      */
     async take(id: string, letter: Letter, through: LighthouseAddress): Promise<boolean> {
       const verdict = shapeOf(id, letter) === undefined ? 'drop' : deps.groups.check(id, letter)
-      const kept = `${letter.sender} ${letter.id}`
+      const kept = `${letter.sender} ${letter.from} ${letter.id}`
       if (verdict === 'wait') {
         const list = left.get(id) ?? new Map()
         list.set(kept, { letter, through })
@@ -638,6 +796,7 @@ export function createGroupLetters(deps: GroupLettersDeps) {
         return false
       }
       left.get(id)?.delete(kept)
+      if (verdict === 'forged') return false
       return verdict === 'drop' || takeNow(id, letter, through)
     },
 
@@ -658,17 +817,16 @@ export function createGroupLetters(deps: GroupLettersDeps) {
       const at = list === undefined ? undefined : deps.groups.indexOf(id, list)
       const joinedAfter =
         at === undefined ? [] : members.filter((member) => (added.get(member) ?? -1) > at)
+      const carries = (letter: SentLetter, member: PeerId) => {
+        const to = letter.to[member]
+        return to !== undefined && to.from <= entry.seq && to.upTo >= entry.seq
+      }
       const has = members.filter((member) => {
         if (joinedAfter.includes(member)) return false
         if ((state.held[member]?.[entry.author] ?? 0) >= entry.seq) return true
         return (
           here &&
-          state.sent.some(
-            (letter) =>
-              letter.received.includes(member) &&
-              (letter.to[member]?.from ?? Number.POSITIVE_INFINITY) <= entry.seq &&
-              (letter.to[member]?.upTo ?? 0) >= entry.seq,
-          )
+          state.sent.some((letter) => letter.received.includes(member) && carries(letter, member))
         )
       })
       const mailed = here
@@ -676,25 +834,21 @@ export function createGroupLetters(deps: GroupLettersDeps) {
             (member) =>
               !has.includes(member) &&
               !joinedAfter.includes(member) &&
-              state.sent.some((letter) => {
-                const to = letter.to[member]
-                return (
-                  to !== undefined &&
-                  to.from <= entry.seq &&
-                  to.upTo >= entry.seq &&
-                  good(letter, member)
-                )
-              }),
+              state.sent.some(
+                (letter) =>
+                  carries(letter, member) &&
+                  letter.to[member]?.stored === true &&
+                  good(letter, member),
+              ),
           )
         : []
-      const given = (member: PeerId) => (state.delivered[member] ?? 0) >= entry.seq
       const notMailed = here
         ? members.filter(
             (member) =>
               !has.includes(member) &&
               !mailed.includes(member) &&
               !joinedAfter.includes(member) &&
-              !given(member),
+              given(state, member) < entry.seq,
           )
         : []
       const sealing = here && (waiting.has(id) || mailing.has(id))
@@ -709,25 +863,7 @@ export function createGroupLetters(deps: GroupLettersDeps) {
       }
     },
 
-    /**
-     * After a mail check, a member leaving the room, and when Pigeon starts: anything of this
-     * device's a member who isn't in the room lacks, and no letter carries, is mailed.
-     */
-    async resume(id: string) {
-      if (deps.stopped() || forgotten.has(id)) return
-      for (const [kept, { letter, through }] of left.get(id) ?? []) {
-        const verdict = deps.groups.check(id, letter)
-        if (verdict === 'wait') continue
-        left.get(id)?.delete(kept)
-        if (verdict === 'take') await takeNow(id, letter, through).catch(() => undefined)
-      }
-      if (mailing.has(id)) {
-        asked.add(id)
-        return
-      }
-      if (waiting.has(id)) return
-      if (await lacking(id)) this.wrote(id)
-    },
+    resume,
 
     /** Forgets a group's letters, when it's gone from this device. */
     async forget(id: string) {
@@ -735,11 +871,6 @@ export function createGroupLetters(deps: GroupLettersDeps) {
       known.delete(id)
       await store.delete(key(id))
     },
-  }
-
-  /** The highest of this device's entries with a list. */
-  function lastListed(state: GroupLetterState): number {
-    return Math.max(0, ...Object.keys(state.lists).map(Number))
   }
 }
 
